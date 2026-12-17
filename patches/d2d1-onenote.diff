@@ -1,0 +1,230 @@
+Direct2D for OneNote on GE-Proton11-7. Wine, LGPL-2.1-or-later.
+Source: https://github.com/wine-mirror/wine/tree/2ec53b8025b1e2575fa0a7e48c5e5626eedff337/dlls/d2d1
+
+Keep the GE SVG and ClearResources interfaces. Adapt Wine's 3D Transform,
+Atlas and Tile properties to the GE headers. Allow effects without draw
+info, and release a previous input when the caller clears it with NULL.
+The effect registrations are stubs, as in upstream Wine.
+
+--- a/d2d1_private.h
++++ b/d2d1_private.h
+@@ -482,18 +482,6 @@
+ 
+ HRESULT d2d_sprite_batch_create(ID2D1Factory *factory, struct d2d_sprite_batch **batch);
+ struct d2d_sprite_batch *unsafe_impl_from_ID2D1SpriteBatch(ID2D1SpriteBatch *iface);
+-
+-struct d2d_svg_doc
+-{
+-    ID2D1SvgDocument ID2D1SvgDocument_iface;
+-    LONG refcount;
+-
+-    ID2D1Factory *factory;
+-    D2D1_SIZE_F viewport_size;
+-};
+-
+-HRESULT d2d_svg_doc_create(struct d2d_device_context *context, IStream *input_xml_stream,
+-        D2D1_SIZE_F viewport_size, struct d2d_svg_doc **svg);
+ 
+ struct d2d_state_block
+ {
+--- a/device.c
++++ b/device.c
+@@ -3190,19 +3190,10 @@
+ static HRESULT STDMETHODCALLTYPE d2d_device_context_CreateSvgDocument(ID2D1DeviceContext6 *iface,
+         IStream *input_xml_stream, D2D1_SIZE_F viewport_size, ID2D1SvgDocument **svg_document)
+ {
+-    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+-    struct d2d_svg_doc *object;
+-    HRESULT hr;
+-
+-    TRACE("iface %p, input_xml_stream %p, viewport_size {%f, %f}, svg_document %p.\n",
+-            iface, input_xml_stream, viewport_size.width, viewport_size.height, svg_document);
+-
+-    if (SUCCEEDED(hr = d2d_svg_doc_create(context, input_xml_stream, viewport_size, &object)))
+-        *svg_document = &object->ID2D1SvgDocument_iface;
+-    else
+-        *svg_document = NULL;
+-
+-    return hr;
++    FIXME("iface %p, input_xml_stream %p, svg_document %p stub!\n", iface, input_xml_stream,
++            svg_document);
++
++    return E_NOTIMPL;
+ }
+ 
+ static void STDMETHODCALLTYPE d2d_device_context_DrawSvgDocument(ID2D1DeviceContext6 *iface,
+@@ -4692,9 +4683,10 @@
+     return 0;
+ }
+ 
+-static void WINAPI d2d_device_ClearResources(ID2D1Device6 *iface, UINT32 msec_since_use)
++static HRESULT WINAPI d2d_device_ClearResources(ID2D1Device6 *iface, UINT32 msec_since_use)
+ {
+     FIXME("iface %p, msec_since_use %u stub!\n", iface, msec_since_use);
++    return E_NOTIMPL;
+ }
+ 
+ static D2D1_RENDERING_PRIORITY WINAPI d2d_device_GetRenderingPriority(ID2D1Device6 *iface)
+--- a/effect.c
++++ b/effect.c
+@@ -1804,6 +1804,123 @@
+     return d2d_effect_create_impl(effect, &properties, sizeof(properties));
+ }
+ 
++static const WCHAR _3d_transform_description[] =
++L"<?xml version='1.0'?>                                                   \
++  <Effect>                                                                \
++    <Property name='DisplayName' type='string' value='3D Transform'/>     \
++    <Property name='Author'      type='string' value='The Wine Project'/> \
++    <Property name='Category'    type='string' value='Stub'/>             \
++    <Property name='Description' type='string' value='3D Transform'/>     \
++    <Inputs>                                                              \
++      <Input name='Source'/>                                              \
++    </Inputs>                                                             \
++    <Property name='InterpolationMode' type='enum' />                     \
++    <Property name='BorderMode' type='enum' />                            \
++    <Property name='TransformMatrix' type='matrix4x4' />                  \
++  </Effect>";
++
++struct _3d_transform_properties
++{
++    UINT32 interpolation_mode;
++    D2D1_BORDER_MODE border_mode;
++    D2D_MATRIX_4X4_F transform_matrix;
++};
++
++EFFECT_PROPERTY_RW(_3d_transform, interpolation_mode, ENUM)
++EFFECT_PROPERTY_RW(_3d_transform, border_mode, ENUM)
++EFFECT_PROPERTY_RW(_3d_transform, transform_matrix, MATRIX_4X4)
++
++static const D2D1_PROPERTY_BINDING _3d_transform_bindings[] =
++{
++    { L"InterpolationMode", BINDING_RW(_3d_transform, interpolation_mode) },
++    { L"BorderMode", BINDING_RW(_3d_transform, border_mode) },
++    { L"TransformMatrix", BINDING_RW(_3d_transform, transform_matrix) },
++};
++
++static HRESULT __stdcall _3d_transform_factory(IUnknown **effect)
++{
++    static const struct _3d_transform_properties properties =
++    {
++        .interpolation_mode = D2D1_INTERPOLATION_MODE_LINEAR,
++        .border_mode = D2D1_BORDER_MODE_SOFT,
++        .transform_matrix = { ._11 = 1.0f, ._22 = 1.0f, ._33 = 1.0f, ._44 = 1.0f },
++    };
++    return d2d_effect_create_impl(effect, &properties, sizeof(properties));
++}
++
++static const WCHAR atlas_description[] =
++L"<?xml version='1.0'?>                                         \
++  <Effect>                                                      \
++    <Property name='DisplayName' type='string' value='Atlas'/>  \
++    <Property name='Author'      type='string' value='The Wine Project'/> \
++    <Property name='Category'    type='string' value='Stub'/>   \
++    <Property name='Description' type='string' value='Atlas'/>  \
++    <Inputs>                                                    \
++      <Input name='Source'/>                                    \
++    </Inputs>                                                   \
++    <Property name='InputRect' type='vector4' />                \
++    <Property name='InputPaddingRect' type='vector4' />         \
++  </Effect>";
++
++struct atlas_properties
++{
++    D2D1_VECTOR_4F input_rect;
++    D2D1_VECTOR_4F input_padding_rect;
++};
++
++EFFECT_PROPERTY_RW(atlas, input_rect, VECTOR4)
++EFFECT_PROPERTY_RW(atlas, input_padding_rect, VECTOR4)
++
++static const D2D1_PROPERTY_BINDING atlas_bindings[] =
++{
++    { L"InputRect", BINDING_RW(atlas, input_rect) },
++    { L"InputPaddingRect", BINDING_RW(atlas, input_padding_rect) },
++};
++
++static HRESULT __stdcall atlas_factory(IUnknown **effect)
++{
++    static const struct atlas_properties properties =
++    {
++        .input_rect = { 0.0f, 0.0f, INFINITY, INFINITY },
++        .input_padding_rect = { 0.0f, 0.0f, INFINITY, INFINITY },
++    };
++    return d2d_effect_create_impl(effect, &properties, sizeof(properties));
++}
++
++static const WCHAR tile_description[] =
++L"<?xml version='1.0'?>                                         \
++  <Effect>                                                      \
++    <Property name='DisplayName' type='string' value='Tile'/>   \
++    <Property name='Author'      type='string' value='The Wine Project'/> \
++    <Property name='Category'    type='string' value='Stub'/>   \
++    <Property name='Description' type='string' value='Tile'/>   \
++    <Inputs>                                                    \
++      <Input name='Source'/>                                    \
++    </Inputs>                                                   \
++    <Property name='Rect' type='vector4' />                     \
++  </Effect>";
++
++struct tile_properties
++{
++    D2D1_VECTOR_4F rect;
++};
++
++EFFECT_PROPERTY_RW(tile, rect, VECTOR4)
++
++static const D2D1_PROPERTY_BINDING tile_bindings[] =
++{
++    { L"Rect", BINDING_RW(tile, rect) },
++};
++
++static HRESULT __stdcall tile_factory(IUnknown **effect)
++{
++    static const struct tile_properties properties =
++    {
++        .rect = { 0.0f, 0.0f, 100.0f, 100.0f },
++    };
++    return d2d_effect_create_impl(effect, &properties, sizeof(properties));
++}
++
+ void d2d_effects_init_builtins(struct d2d_factory *factory)
+ {
+     static const struct builtin_description
+@@ -1835,6 +1952,9 @@
+         { &CLSID_D2D1HueRotation, X2(hue_rotation) },
+         { &CLSID_D2D1Saturation, X2(saturation) },
+         { &CLSID_D2D1Scale, X2(scale) },
++        { &CLSID_D2D13DTransform, X2(_3d_transform) },
++        { &CLSID_D2D1Atlas, X2(atlas) },
++        { &CLSID_D2D1Tile, X2(tile) },
+ #undef X2
+ #undef X
+     };
+@@ -2807,7 +2927,8 @@
+     if (index >= effect->input_count)
+         return;
+ 
+-    ID2D1Image_AddRef(input);
++    if (input)
++        ID2D1Image_AddRef(input);
+     if (effect->inputs[index])
+         ID2D1Image_Release(effect->inputs[index]);
+     effect->inputs[index] = input;
+@@ -3389,11 +3510,11 @@
+ 
+     LIST_FOR_EACH_ENTRY(node, &graph->nodes, struct d2d_transform_node, entry)
+     {
+-        if (d2d_transform_node_needs_render_info(node))
+-        {
+-            if (FAILED(hr = d2d_effect_render_info_create(&node->render_info)))
+-                return hr;
+-        }
++        /* Blend nodes need no draw info. Do not reject them as unsupported draw transforms. */
++        if (!d2d_transform_node_needs_render_info(node))
++            continue;
++        if (FAILED(hr = d2d_effect_render_info_create(&node->render_info)))
++            return hr;
+ 
+         if (SUCCEEDED(ID2D1TransformNode_QueryInterface(node->object, &IID_ID2D1DrawTransform,
+                 (void **)&draw_transform)))

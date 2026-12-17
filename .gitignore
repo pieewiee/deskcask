@@ -23,6 +23,8 @@
 !/tools/c2r-classes.py
 !/patches/
 /patches/*
+!/patches/d2d1-onenote.diff
+!/patches/d2d1-onenote.sha256
 !/patches/combase-winrt-error-stubs.patch
 !/patches/shim-passive-instance.diff
 !/patches/win32u-caption-drag.patch

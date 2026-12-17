@@ -46,6 +46,14 @@ def doctor():
                  "tools/outlook-redraw.exe", "data/prefix/pfx/system.reg"):
         if not (ROOT / item).is_file():
             problems.append(f"Missing {item}")
+    wine = ROOT / "runner" / v["GE"] / "files/lib/wine"
+    d2d = wine / "x86_64-windows/d2d1.dll"
+    if not d2d.is_file() or not d2d.with_suffix(".dll.orig").is_file():
+        print("OneNote Direct2D fix missing. Run ./setup.sh onenote after preparing Wine.")
+    elif not (wine / "x86_64-unix/winewayland.so.orig").is_file():
+        print("OneNote needs the patched Wayland driver. Run ./setup.sh wayland.")
+    else:
+        print("OneNote graphics libraries installed")
     if not (ROOT / "office-classes.reg").is_file():
         print("Local COM registrations are missing. Some Outlook features may be unavailable.")
     for reason in problems:

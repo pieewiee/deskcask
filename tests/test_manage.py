@@ -30,6 +30,36 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(result.returncode == 0, not fail, result.stderr)
         return result.stdout.strip()
 
+    def test_onenote_graphics_scope(self):
+        # A fake upstream records the launcher environment without starting Wine.
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text(
+            'echo "$MS365_WAYLAND ${WINEDLLOVERRIDES:-default}"\n')
+        pgrep = self.root / "tools/pgrep"
+        pgrep.write_text("#!/bin/sh\nexit 1\n")
+        pgrep.chmod(0o755)
+        runner = next(line[3:] for line in (self.root / "versions.env").read_text().splitlines()
+                      if line.startswith("GE="))
+        dll = self.root / "runner" / runner / "files/lib/wine/x86_64-windows/d2d1.dll"
+        dll.parent.mkdir(parents=True)
+        dll.touch()
+
+        def launch(app="onenote", **options):
+            env = dict(PATH=os.environ["PATH"], WAYLAND_DISPLAY="wayland-test")
+            env.update(options)
+            return subprocess.check_output(["./ms365", "run", app], env=env,
+                                           cwd=self.root, text=True).strip()
+
+        self.assertEqual(launch(), "0 default")
+        dll.with_suffix(".dll.orig").touch()
+        self.assertEqual(launch(), "1 winemenubuilder.exe=d;d2d1=b")
+        self.assertEqual(launch(MS365_WAYLAND="0"), "0 winemenubuilder.exe=d;d2d1=b")
+        self.assertEqual(launch(WAYLAND_DISPLAY=""), "0 winemenubuilder.exe=d;d2d1=b")
+        self.assertEqual(launch(MS365_ONENOTE_FIX="0"), "0 default")
+        self.assertEqual(launch("word"), "0 default")
+        self.assertEqual(launch("outlook"), "0 default")
+        self.assertEqual(launch(WINEDLLOVERRIDES="custom=n"), "1 custom=n;d2d1=b")
+
     def test_roundtrip(self):
         self.cli("backup")
         key = self.cli("backups")

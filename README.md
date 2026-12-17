@@ -34,7 +34,17 @@ Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and t
 ./ms365 help
 ```
 
-The launcher runs a second Office app in the existing prefix while retaining DXVK. The defaults use XWayland, dark mode and reduced Office animations. The Wine patches address dragging maximized windows, panel placement, desktop resolution changes after an RDP reconnect and several Outlook compatibility issues.
+The launcher runs a second Office app in the existing prefix while retaining DXVK. The defaults use XWayland for most apps, dark mode and reduced Office animations. OneNote prefers the patched native Wayland driver when available. The Wine patches address dragging maximized windows, panel placement, desktop resolution changes after an RDP reconnect and several Outlook compatibility issues.
+
+### OneNote rendering
+
+A blank OneNote window with only the search field visible can occur when Wine fails to initialize Direct2D effects. The OneNote build adds Wine's Atlas, Tile and 3D Transform registrations, supports clearing effect inputs, and handles blend nodes that need no draw information. These registrations do not implement every Direct2D operation.
+
+The launcher selects the patched built-in Direct2D library for OneNote and keeps the existing native override for other Office apps. On Wayland, the patched compositor integration keeps notebook and page lists above the background. On X11 the lists or page can still appear black. Native Wayland may behave differently when minimizing or restoring a window.
+
+The full `./setup.sh wayland` step includes the fix. On an existing installation with a prepared Wine build tree, close Office and run `./setup.sh onenote` to rebuild only this component. The build verifies the pinned [Wine sources](https://github.com/wine-mirror/wine/tree/2ec53b8025b1e2575fa0a7e48c5e5626eedff337/dlls/d2d1) against `patches/d2d1-onenote.sha256`, applies the compatibility patch in a temporary directory, and preserves the original library as `d2d1.dll.orig`.
+
+To compare launch modes, exit OneNote completely between runs. Use `MS365_WAYLAND=0 ./ms365 run onenote` to keep the Direct2D fix on XWayland. Use `MS365_ONENOTE_FIX=0 ./ms365 run onenote` to select the previous graphics settings. Verify the ribbon, both lists and page contents after opening a notebook and resizing the window.
 
 ### Outlook rendering
 
@@ -84,7 +94,7 @@ Before adopting an upgrade, open two apps together, drag a maximized window, rel
 
 ## Maintaining the sources
 
-- `versions.env` pins the Office build, GE-Proton, umu, Zig and the upstream installer. Update `downloads.sha256` alongside the four cached archives. Use a fresh checkout for runner changes. Check the Wine build tag and revalidate all patches.
+- `versions.env` pins the Office build, GE-Proton, umu, Zig, the upstream installer and the Wine sources for OneNote. Update `downloads.sha256` alongside the four cached archives. Use a fresh checkout for runner changes. Check the Wine build tag and revalidate all patches.
 - `./setup.sh upstream` fetches the pinned revision of [office365_flake](https://github.com/Tombert/office365_flake). Existing changes are preserved. Direct2D comes from the Fedora 45 Wine package. Fedora packages, Office downloads and the Steam runtime may change independently.
 - `./ms365 test` runs offline shell checks, a monitor layout check and maintenance tests with disposable data. `./ms365 doctor` verifies local prerequisites and expected files. It does not open Office.
 - Git ignores new files by default. Review each new source before adding an explicit exception to `.gitignore`. Never force-add a prefix, a backup, registry exports, logs, binaries or local configuration. Avoid `git clean -fdx` here because it would remove ignored user data.

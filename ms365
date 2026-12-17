@@ -27,6 +27,13 @@ export MS365_SPPC_SHIM="$R/shims/sppc.dll" MS365_UIA_SHIM="$R/shims/ms365uia.dll
 export MS365_OLE32_SHIM_GE="$R/shims/ole32.dll" MS365_OLE32_SHIM_SODA="$R/shims/ole32.dll"
 export MS365_MSI_COMPONENTS="$R/upstream/msi-components.py" MS365_UI_FONTS="$R/shims/fonts"
 export MS365_HOST_DRIVERS=1 MS365_MESA=/nonexistent     # Fedora: pressure-vessel uses host drivers (Mesa)
+# OneNote needs the extra Direct2D effects. Its overlapping navigation surfaces
+# require the patched Wayland driver when a Wayland display is available.
+if [[ ${1:-} == run && ${2:-} == onenote && ${MS365_ONENOTE_FIX:-1} == 1 &&
+      -f $GE/files/lib/wine/x86_64-windows/d2d1.dll.orig ]]; then
+  export WINEDLLOVERRIDES="${WINEDLLOVERRIDES:-winemenubuilder.exe=d};d2d1=b"
+  if [[ -n ${WAYLAND_DISPLAY:-} ]]; then : "${MS365_WAYLAND:=1}"; fi
+fi
 : "${MS365_LANG:=de-de}" "${MS365_VERSION:=$OFFICE_BUILD}" "${MS365_WAYLAND:=0}"
 : "${MS365_EXCLUDE:=Teams OneDrive Lync Bing Groove Access Publisher}"
 export MS365_LANG MS365_VERSION MS365_WAYLAND MS365_EXCLUDE

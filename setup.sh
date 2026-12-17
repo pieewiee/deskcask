@@ -5,6 +5,7 @@
 #   ./setup.sh all       Fetch dependencies and build shims and utilities
 #   ./setup.sh wayland   Build the patched Wine libraries with Podman, including winefix
 #   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
+#   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
@@ -94,6 +95,7 @@ wayland() {
   [ -f "$so.orig" ] || cp -p "$so" "$so.orig"
   install -m755 "$w/src/winewayland.so" "$so"; sha256sum "$so" "$so.orig"
   winefix
+  onenote
 }
 
 winefix() {  # Reuse the build tree and SDK from the wayland step.
@@ -113,6 +115,45 @@ winefix() {  # Reuse the build tree and SDK from the wayland step.
     install -m755 "$B/${f##*/}" "$lib/$f"; sha256sum "$lib/$f" "$lib/$f.orig"
   done
 }
+
+# The other Office apps continue to use the native override from shims/.
+onenote() (
+  set -e
+  local B=$R/shims/build/wayland/work D dll tmp src img file hash
+  D=$B/proton-ge-custom/wine/dlls/d2d1
+  dll=$R/runner/$GE/files/lib/wine/x86_64-windows/d2d1.dll
+  [[ -f $D/effect.c && -f $B/obj-wine64/Makefile && -f $dll ]] || {
+    echo 'Run ./setup.sh wayland first' >&2
+    exit 1
+  }
+  upstream
+  grep -qxF "TAG=$GE" "$R/upstream/wayland-fix/build.sh" || exit 1
+  tmp=$(mktemp -d "$B/onenote.XXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+  src=$tmp/src
+  mkdir -p "$src" "$DL/d2d1-$D2D1_REV"
+  cp "$D"/*.{c,h,spec} "$D/Makefile.in" "$D/version.rc" "$src/"
+  while read -r hash file; do
+    get "https://raw.githubusercontent.com/wine-mirror/wine/$D2D1_REV/dlls/d2d1/$file" "d2d1-$D2D1_REV/$file"
+    cp "$DL/d2d1-$D2D1_REV/$file" "$src/$file"
+  done < "$R/patches/d2d1-onenote.sha256"
+  (cd "$src" && sha256sum -c "$R/patches/d2d1-onenote.sha256")
+  patch --batch --fuzz=0 -s -d "$src" -p1 < "$R/patches/d2d1-onenote.diff"
+  img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
+  # Compile against the existing SDK without altering the GE source or object files.
+  mkdir "$tmp/obj"
+  podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" \
+    -v "$src:$D:ro" -v "$tmp/obj:$B/obj-wine64/dlls/d2d1/x86_64-windows" \
+    -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 "$img" bash -ec '
+      make -o Makefile -j5 dlls/d2d1/x86_64-windows/d2d1.dll > build-d2d.log 2>&1 ||
+        { tail -25 build-d2d.log; exit 1; }
+      x86_64-w64-mingw32-strip -o "$1" dlls/d2d1/x86_64-windows/d2d1.dll
+    ' bash "$tmp/onenote.dll"
+  [[ -f "$dll.orig" ]] || cp -p "$dll" "$dll.orig"
+  install -m755 "$tmp/onenote.dll" "$tmp/d2d1.dll"
+  mv -f "$tmp/d2d1.dll" "$dll"
+  sha256sum "$dll" "$dll.orig"
+)
 
 desktop() {
   [[ ! -e "$R/.testing" ]] || { echo "Desktop integration is disabled for testing checkouts" >&2; exit 1; }
@@ -137,4 +178,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in redraw) redraw;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,8p "$0";; esac
+case "${1:-}" in onenote) onenote;; redraw) redraw;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,9p "$0";; esac
