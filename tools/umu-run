@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Reuse a recent runtime version check for repeated Office launches."""
+import os
+from pathlib import Path
+import runpy
+import sys
+import time
+
+launcher = Path(__file__).resolve().parents[1] / "runner/umu/umu-run"
+sys.path.insert(0, str(launcher))
+
+from umu import __version__, umu_run, umu_runtime
+
+
+def ready(local, name):
+    return (umu_runtime.has_runtime_installed(local)
+            and (local / "umu").is_file()
+            and (local / "pressure-vessel/bin/pressure-vessel-wrap").is_file()
+            and (local / "VERSIONS.txt").is_file()
+            and any(local.glob(f"{name}_platform_*/files")))
+
+
+def cached_setup(local, runtime_ver, pools):
+    name, variant, _ = runtime_ver
+    stamp = Path(os.environ["MS365_HOME"]) / f".{variant}-checked"
+    if ready(local, name):
+        try:
+            checked = stamp.stat().st_mtime
+            if (0 <= time.time() - checked < 3600
+                    and (local / "VERSIONS.txt").stat().st_mtime <= checked):
+                return
+        except OSError:
+            pass
+    return umu_runtime.setup_umu(local, runtime_ver, pools)
+
+
+# Only record checks that actually reached the update step. Offline launches,
+# HTTP failures and missing runtime files must not postpone the next check.
+def checked_update(local, runtime_ver, version, pools):
+    update(local, runtime_ver, version, pools)
+    name, variant, _ = runtime_ver
+    if ready(local, name):
+        try:
+            (Path(os.environ["MS365_HOME"]) / f".{variant}-checked").touch()
+        except OSError:
+            pass
+
+
+if __name__ == "__main__":
+    if (__version__ == "1.4.4" and os.environ.get("MS365_HOME")
+            and os.environ.get("UMU_RUNTIME_UPDATE", "1") == "1"
+            and os.environ.get("MS365_CHECK_NOW") != "1"):
+        update = umu_runtime._update_umu
+        umu_runtime._update_umu = checked_update
+        umu_run.setup_umu = cached_setup
+    runpy.run_path(str(launcher), run_name="__main__")

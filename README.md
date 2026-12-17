@@ -1,0 +1,92 @@
+# Microsoft 365 on Linux
+
+Run desktop Word, Excel, PowerPoint, Outlook and OneNote in a dedicated Wine prefix on x86-64 Linux. The launcher uses GE-Proton and umu. This is an experimental setup developed on a Fedora-based KDE desktop with XWayland.
+
+The repository contains build scripts, Wine patches and maintenance utilities. Office, the runtime, user data and machine-specific sign-in integrations stay on the local machine. You need a valid Office license. A fresh clone will not reproduce an existing managed-device sign-in.
+
+## Build a new installation
+
+Use a permanent checkout path without spaces. The desktop shortcuts and some Wine symlinks refer to it. Allow several gigabytes for Office and additional space for the Steam Runtime SDK, the Wine build and backups.
+
+Install Bash, Git, Python 3 with venv and pip, curl, tar, xz, unzip, patch, GNU coreutils, procps, util-linux and rootless Podman. Desktop integration also uses wrestool and ImageMagick. The runner includes Winetricks.
+
+```sh
+./ms365 test
+./setup.sh all
+./setup.sh wayland
+./ms365 install
+./ms365 doctor
+./ms365 status
+./ms365 run word
+```
+
+The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, Windows.Web, combase and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
+
+Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and the launcher link in `~/.local/bin`. The default Office language is German. Set `MS365_LANG=en-us` consistently during installation and use for an English Office installation.
+
+## Everyday use
+
+```sh
+./ms365 run outlook
+./ms365 run excel /path/to/workbook.xlsx
+./ms365 run powerpoint
+./ms365 run onenote
+./ms365 help
+```
+
+The launcher runs a second Office app in the existing prefix while retaining DXVK. The defaults use XWayland, dark mode and reduced Office animations. The Wine patches address dragging maximized windows, panel placement, desktop resolution changes after an RDP reconnect and several Outlook compatibility issues.
+
+### Outlook rendering
+
+When black UI elements persist until the mouse moves over them, try `./ms365 redraw`. This asks visible Outlook windows to repaint without focusing them. A helper starts automatically with Outlook and combines bursts of focus, visibility, selection and window changes into one repaint after 180 ms of quiet. It exits with Outlook. It does not inspect messages or simulate input.
+
+To test without the workaround, exit Outlook completely and start it with `MS365_OUTLOOK_REDRAW=0 ./ms365 run outlook`. Rebuild just the helper with `./setup.sh redraw`. The workaround may miss rendering issues that produce no matching window event.
+
+### Local Office registrations
+
+Some Outlook features on Wine need additional Office COM registrations. If you have an authorized Click-to-Run CLSID export from a matching installation, review it locally and run the converter after installation.
+
+```sh
+python3 tools/c2r-classes.py /private/path/clsid.reg data/prefix/pfx office-classes.reg
+```
+
+The launcher imports the optional result on the next start. Keep both files private. Local extensions under `local/` are optional and execute as your user. Review them before use.
+
+## Backup and recovery
+
+Save open documents and close all Office applications. Run maintenance as the desktop user on the host so the process check can see Wine. The launcher and maintenance tools also coordinate with a directory lock.
+
+```sh
+./ms365 backup
+./ms365 backups
+./ms365 rollback BACKUP_ID --yes
+./ms365 repair
+```
+
+Each backup copies `data/prefix` under `backups/`, using copy-on-write where supported. The snapshot can contain private mail, settings and sign-in state. Treat it as sensitive. The runner, local extensions, external documents and files reached through symbolic links are outside the snapshot. Keep separate backups of those files as needed.
+
+Rollback requires matching version pins, saves the current profile, then swaps directories atomically on Linux. Repair creates a backup and reruns the installer's post-install steps. Neither operation updates the runner. Backups remain on disk until you remove them.
+
+## Test an upgrade
+
+```sh
+./ms365 testing init
+cd testing
+./setup.sh all
+./setup.sh wayland
+./ms365 install
+./ms365 doctor
+```
+
+Testing starts from the last clean commit with its own runner and prefix. It has no production profile or local extensions. Desktop integration is disabled. To evaluate another Office build, append `--office-version 16.0.20625.20206` to the init command with the desired build number. Existing testing directories are preserved.
+
+Before adopting an upgrade, open two apps together, drag a maximized window, release it during resize, reconnect at a different resolution and switch Outlook folders and ribbon tabs. Keep the existing installation until these checks pass. Promotion is manual.
+
+## Maintaining the sources
+
+- `versions.env` pins the Office build, GE-Proton, umu, Zig and the upstream installer. Update `downloads.sha256` alongside the four cached archives. Use a fresh checkout for runner changes. Check the Wine build tag and revalidate all patches.
+- `./setup.sh upstream` fetches the pinned revision of [office365_flake](https://github.com/Tombert/office365_flake). Existing changes are preserved. Direct2D comes from the Fedora 45 Wine package. Fedora packages, Office downloads and the Steam runtime may change independently.
+- `./ms365 test` runs offline shell checks, a monitor layout check and maintenance tests with disposable data. `./ms365 doctor` verifies local prerequisites and expected files. It does not open Office.
+- Git ignores new files by default. Review each new source before adding an explicit exception to `.gitignore`. Never force-add a prefix, a backup, registry exports, logs, binaries or local configuration. Avoid `git clean -fdx` here because it would remove ignored user data.
+
+Wine source files and patches retain their upstream notices. See [LGPL 2.1](LICENSES/LGPL-2.1.txt) and the [Wine project](https://www.winehq.org/). Third-party software remains subject to its own licensing terms.

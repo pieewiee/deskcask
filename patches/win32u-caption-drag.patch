@@ -1,0 +1,100 @@
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -983,10 +983,56 @@
+     track_scroll_bar( hwnd, scrollbar, pt );
+ }
+ 
++/* ms365: detect the drag before restoring, then leave the actual move to
++ * the window manager. Never enter Wine's per-motion SetWindowPos loop. */
++static BOOL restore_caption_drag( HWND hwnd, POINT *pos )
++{
++    const int cx = get_system_metrics( SM_CXDRAG ), cy = get_system_metrics( SM_CYDRAG );
++    POINT start = *pos;
++    RECT before, after;
++    MSG msg;
++    BOOL drag = FALSE, released;
++    int x, y;
++
++    if (!get_window_rect( hwnd, &before, get_thread_dpi() ) || IsRectEmpty( &before )) return FALSE;
++    NtUserSetCapture( hwnd );
++    while (get_capture() == hwnd && (NtUserGetAsyncKeyState( VK_LBUTTON ) & 0x8000))
++    {
++        if (NtUserGetAsyncKeyState( VK_ESCAPE ) & 0x8000) break;
++        if (!NtUserPeekMessage( &msg, 0, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE ))
++        {
++            NtUserMsgWaitForMultipleObjectsEx( 0, NULL, 25, QS_MOUSE | QS_SENDMESSAGE, 0 );
++            continue;
++        }
++        if (msg.message == WM_LBUTTONUP) break;
++        if (msg.message != WM_MOUSEMOVE) continue;
++        if (abs( msg.pt.x - start.x ) < cx && abs( msg.pt.y - start.y ) < cy) continue;
++        drag = TRUE;
++        break;
++    }
++    if (get_capture() != hwnd) return FALSE;
++    NtUserReleaseCapture();
++    if (!drag || !is_zoomed( hwnd )) return FALSE;
++
++    NtUserShowWindow( hwnd, SW_RESTORE );
++    if (is_zoomed( hwnd ) || !get_window_rect( hwnd, &after, get_thread_dpi() )) return FALSE;
++    /* Restoring Office can take time. Sample the pointer again and never
++     * request an interactive move if the button was released meanwhile. */
++    check_for_events( QS_ALLINPUT );
++    released = NtUserPeekMessage( &msg, 0, WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE );
++    if (released) *pos = msg.pt;
++    else if (!NtUserGetCursorPos( pos )) return FALSE;
++    x = pos->x - muldiv( start.x - before.left, after.right - after.left, before.right - before.left );
++    y = pos->y - (start.y - before.top);
++    NtUserSetWindowPos( hwnd, 0, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE );
++    return !released && (NtUserGetAsyncKeyState( VK_LBUTTON ) & 0x8000) && !get_capture();
++}
++
+ static LRESULT handle_sys_command( HWND hwnd, WPARAM wparam, LPARAM lparam )
+ {
+     POINT pos;
+     RECT rect;
++    BOOL restored;
+ 
+     TRACE( "hwnd %p WM_SYSCOMMAND %lx %lx\n", hwnd, (long)wparam, lparam );
+ 
+@@ -997,13 +1043,15 @@
+ 
+     pos.x = (short)LOWORD( NtUserGetThreadInfo()->message_pos );
+     pos.y = (short)HIWORD( NtUserGetThreadInfo()->message_pos );
++    restored = wparam == (SC_MOVE | HTCAPTION) && is_zoomed( hwnd ) && !(get_window_long( hwnd, GWL_STYLE ) & WS_CHILD);
++    if (restored && !restore_caption_drag( hwnd, &pos )) return 0;
+     NtUserLogicalToPerMonitorDPIPhysicalPoint( hwnd, &pos );
+     SetRect( &rect, pos.x, pos.y, pos.x, pos.y );
+     rect = map_rect_virt_to_raw( rect, 0 );
+     pos.x = rect.left;
+     pos.y = rect.top;
+ 
+-    if (!user_driver->pSysCommand( hwnd, wparam, lparam, &pos ))
++    if (!user_driver->pSysCommand( hwnd, wparam, lparam, &pos ) || restored)
+         return 0;
+ 
+     switch (wparam & 0xfff0)
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4877,6 +4877,21 @@
+ 
+     case NtUserGetDispatchParams:
+         if (!hwnd) return FALSE;
++        /* ms365: Office's NetUI child reports HTCAPTION but consumes the
++         * button down without sending SC_MOVE. Use the root's default move
++         * handler only for its maximized caption. Leave double clicks,
++         * caption buttons and normal windows to the application. */
++        if (msg == WM_NCLBUTTONDOWN && wparam == HTCAPTION && is_current_thread_window( hwnd ))
++        {
++            HWND root = NtUserGetAncestor( hwnd, GA_ROOT );
++
++            if (is_current_thread_window( root ) && is_zoomed( root ) && is_window_enabled( root ) &&
++                (NtUserGetKeyState( VK_LBUTTON ) & 0x8000))
++            {
++                default_window_proc( root, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, lparam, ansi );
++                return FALSE;
++            }
++        }
+         if (init_window_call_params( result_info, hwnd, msg, wparam, lparam,
+                                      ansi, WMCHAR_MAP_DISPATCHMESSAGE ))
+             return TRUE;

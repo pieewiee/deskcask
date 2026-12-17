@@ -1,0 +1,13 @@
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -4192,7 +4192,9 @@
+         goto failed;
+     }
+ 
+-    if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) goto failed;
++    /* ms365: a maximized window may still be moved; the window manager restores it while dragging
++     * (KWin does). Without this, dragging the caption of a maximized window does nothing. */
++    if ((NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) && (wparam & 0xfff0) != SC_MOVE) goto failed;
+ 
+     if (!is_net_supported( x11drv_atom(_NET_WM_MOVERESIZE) ))
+     {

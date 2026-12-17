@@ -1,0 +1,88 @@
+--- a/dlls/win32u/sni.c
++++ b/dlls/win32u/sni.c
+@@ -1163,23 +1163,20 @@
+ }
+ 
+ /* apply a NOTIFYICONDATA update onto an icon record. Flags out which signals to emit */
+-static void update_icon( struct sni_icon *icon, NOTIFYICONDATAW *nid, BOOL *image_changed,
+-                         BOOL *tip_changed, BOOL *status_changed )
++/* bits: the icon already converted by the caller (see sni_notify_icon); taken over if set */
++static void update_icon( struct sni_icon *icon, NOTIFYICONDATAW *nid, unsigned char **bits, int w, int h,
++                         BOOL *image_changed, BOOL *tip_changed, BOOL *status_changed )
+ {
+     if (nid->uFlags & NIF_MESSAGE) icon->callback_message = nid->uCallbackMessage;
+ 
+-    if (nid->uFlags & NIF_ICON)
++    if (*bits)
+     {
+-        unsigned char *bits;
+-        int w = 0, h = 0;
+-        if ((bits = icon_to_argb( nid->hIcon, &w, &h )))
+-        {
+-            free( icon->icon_bits );
+-            icon->icon_bits = bits;
+-            icon->icon_w = w;
+-            icon->icon_h = h;
+-            *image_changed = TRUE;
+-        }
++        free( icon->icon_bits );
++        icon->icon_bits = *bits;
++        icon->icon_w = w;
++        icon->icon_h = h;
++        *image_changed = TRUE;
++        *bits = NULL;
+     }
+ 
+     if (nid->uFlags & NIF_TIP)
+@@ -1218,15 +1215,24 @@
+     enum { ACT_NONE, ACT_REGISTER } action = ACT_NONE;
+     BOOL sig_icon = FALSE, sig_tip = FALSE, sig_status = FALSE, queued_dead = FALSE;
+     struct sni_icon *icon, *target = NULL;
++    unsigned char *bits = NULL;
++    int bits_w = 0, bits_h = 0;
+     LRESULT ret = -1;
+ 
++    /* Convert the icon before taking sni_mutex: icon_to_argb needs the win32u user lock, and
++     * apply_window_pos calls sni_should_layer_context_menu (sni_mutex) with the user lock held.
++     * Doing it under sni_mutex inverts that order and deadlocks the app (Outlook: tray icon
++     * update on one thread, window creation on the main thread). */
++    if ((msg == NIM_ADD || msg == NIM_MODIFY) && (nid->uFlags & NIF_ICON))
++        bits = icon_to_argb( nid->hIcon, &bits_w, &bits_h );
++
+     pthread_mutex_lock( &sni_mutex );
+     if (!sni_init_done) sni_init();
+     /* the watcher may have started after us. Re-probe on a fresh NIM_ADD rather
+      * than staying on the fallback tray for the whole process lifetime. */
+     if (!sni_available && sni_connection && msg == NIM_ADD)
+         sni_available = sni_watcher_present();
+-    if (!sni_available) { pthread_mutex_unlock( &sni_mutex ); return -1; }
++    if (!sni_available) { pthread_mutex_unlock( &sni_mutex ); free( bits ); return -1; }
+ 
+     /* Touch the icon list and icon data only under the mutex. Defer all D-Bus I/O
+      * past the unlock: holding sni_mutex across a send would invert lock order
+@@ -1242,7 +1248,7 @@
+         snprintf( icon->path, sizeof(icon->path), "%s", SNI_ITEM_OBJECT );
+         snprintf( icon->id_str, sizeof(icon->id_str), "wine-%p-%u", icon->owner, icon->id );
+         list_add_tail( &icon_list, &icon->entry );
+-        update_icon( icon, nid, &sig_icon, &sig_tip, &sig_status );
++        update_icon( icon, nid, &bits, bits_w, bits_h, &sig_icon, &sig_tip, &sig_status );
+         icon_grab( icon );   /* keep alive across the post-unlock register */
+         target = icon;
+         action = ACT_REGISTER;
+@@ -1250,7 +1256,7 @@
+         break;
+     case NIM_MODIFY:
+         if (!(icon = find_icon( nid->hWnd, nid->uID ))) { ret = -1; break; }  /* unknown here -> let the explorer tray try */
+-        update_icon( icon, nid, &sig_icon, &sig_tip, &sig_status );
++        update_icon( icon, nid, &bits, bits_w, bits_h, &sig_icon, &sig_tip, &sig_status );
+         icon_grab( icon );   /* keep alive across the post-unlock signals */
+         target = icon;
+         ret = TRUE;
+@@ -1273,6 +1279,7 @@
+         break;
+     }
+     pthread_mutex_unlock( &sni_mutex );
++    free( bits );   /* not taken over (duplicate NIM_ADD, unknown icon, out of memory) */
+ 
+     /* D-Bus I/O, mutex released. target holds a ref taken under the mutex. It
+      * stays alive here even if another thread deletes the icon concurrently. */

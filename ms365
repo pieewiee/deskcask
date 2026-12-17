@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# Microsoft 365 via GE-Proton and umu. See upstream/ms365.sh for Office commands.
+set -euo pipefail
+R=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+source "$R/versions.env"
+export MS365_PREFIX="$R/data/prefix"
+case "${1:-help}" in
+  doctor|test|backup|backups|rollback|testing|repair) exec python3 "$R/tools/manage.py" "$@" ;;
+  help|-h|--help)
+    python3 "$R/tools/manage.py" --help
+    echo "Office: install [fixup] | run word|excel|powerpoint|outlook|onenote [file] | status | redraw | kill"
+    exit 0 ;;
+esac
+[[ -f "$R/upstream/ms365.sh" ]] || { echo "Run ./setup.sh all first" >&2; exit 1; }
+if [[ ${MS365_REPAIR_FD:-} =~ ^[0-9]+$ && /proc/self/fd/$MS365_REPAIR_FD -ef "$R" && $1 == install && ${2:-} == fixup ]]; then
+  flock -xn "$MS365_REPAIR_FD" || exit 1
+  unset MS365_REPAIR_FD
+else
+  exec 9<"$R"
+  flock -sn 9 || { echo "Office maintenance in progress" >&2; exit 1; }
+fi
+GE=$R/runner/$GE
+export PATH="$R/tools:$R/runner/umu:$PATH"
+export MS365_CLI=ms365 MS365_HOME="$R/data"
+export MS365_PROTON_GE="$GE" MS365_PROTOSODA="$GE"
+export MS365_SPPC_SHIM="$R/shims/sppc.dll" MS365_UIA_SHIM="$R/shims/ms365uia.dll" MS365_D2D1_DLL="$R/shims/d2d1.dll"
+export MS365_OLE32_SHIM_GE="$R/shims/ole32.dll" MS365_OLE32_SHIM_SODA="$R/shims/ole32.dll"
+export MS365_MSI_COMPONENTS="$R/upstream/msi-components.py" MS365_UI_FONTS="$R/shims/fonts"
+export MS365_HOST_DRIVERS=1 MS365_MESA=/nonexistent     # Fedora: pressure-vessel uses host drivers (Mesa)
+: "${MS365_LANG:=de-de}" "${MS365_VERSION:=$OFFICE_BUILD}" "${MS365_WAYLAND:=0}"
+: "${MS365_EXCLUDE:=Teams OneDrive Lync Bing Groove Access Publisher}"
+export MS365_LANG MS365_VERSION MS365_WAYLAND MS365_EXCLUDE
+
+# Excel needs its language module in both locations to avoid IOPL error 197.
+o=$MS365_HOME/prefix/pfx/drive_c/Program\ Files/Microsoft\ Office/root
+for l in "$o"/Office16/[0-9][0-9][0-9][0-9]; do
+  [ -f "$l/XLLEX.DLL" ] || continue
+  d=$o/vfs/ProgramFilesCommonX64/Microsoft\ Shared/Office16/DataModelv16/Resources/${l##*/}
+  [ ! -d "$d" ] || [ -e "$d/XLLEX.DLL" ] || ln -s "$l/XLLEX.DLL" "$d/XLLEX.DLL"
+  [ -e "$o/Office16/XLLEX.DLL" ] || ln -s "$l/XLLEX.DLL" "$o/Office16/XLLEX.DLL"
+done
+
+if [[ -f "$R/local/start.sh" ]]; then source "$R/local/start.sh" 9<&-; fi
+
+# Use the run verb for a second app to keep DXVK enabled without waiting for the first app.
+# Desktop entries use a separate Steam window class for each application.
+if [ "${1:-}" = run ]; then
+  case "${2:-word}" in word) n=1;; excel) n=2;; powerpoint) n=3;; outlook) n=4;; onenote) n=5;; *) n=9;; esac
+  export MS365_GAMEID="${MS365_GAMEID:-umu-36500000$n}"
+fi
+
+office_app_running() {
+  local p
+  for p in $(pgrep -f '^C:.*Office16.(EXCEL|WINWORD|POWERPNT|OUTLOOK|ONENOTE|MSACCESS|MSPUB)\.EXE'); do
+    tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -q "^WINEPREFIX=$MS365_HOME/prefix" && return 0
+  done
+  return 1
+}
+prefix_running() { pgrep -f "^$GE/files/.*bin/wineserver" >/dev/null; }
+outlook_running() {
+  local pid
+  for pid in $(pgrep -ix outlook.exe); do
+    grep -zFqx -e "WINEPREFIX=$MS365_PREFIX" -e "WINEPREFIX=$MS365_PREFIX/pfx" \
+      -e "WINEPREFIX=$MS365_PREFIX/pfx/" "/proc/$pid/environ" 2>/dev/null && return 0
+  done
+  return 1
+}
+redraw="$R/tools/outlook-redraw.exe"
+if [[ ${1:-} == redraw ]]; then
+  [[ -f $redraw ]] || { echo "Run ./setup.sh redraw first" >&2; exit 1; }
+  outlook_running || { echo "Outlook is not running in this prefix" >&2; exit 1; }
+  shift
+  export PROTON_VERB=runinprefix
+  set -- exec "$redraw" "$@"
+fi
+# Wait for the Wine server inside the container before accepting a new launch.
+if [ "${1:-}" = kill ]; then
+  ( source "$R/upstream/ms365.sh" ) || true
+  for _ in $(seq 1 20); do prefix_running || exit 0; sleep 0.5; done
+  pkill -KILL -f "^$GE/files/.*bin/wineserver" || true; sleep 1; exit 0
+fi
+# Helper commands can join an existing prefix with runinprefix.
+if [ "${1:-}" = exec ]; then
+  if prefix_running; then export PROTON_VERB="${PROTON_VERB:-runinprefix}"; fi
+elif [ "${1:-}" = run ]; then
+  if office_app_running; then export PROTON_VERB="${PROTON_VERB:-run}"
+  elif prefix_running; then "$R/ms365" kill
+  fi
+fi
+
+# Import local COM classes when available. Keep a distinct marker for base fixes alone.
+CLASSES_REV=5
+[[ -f "$R/office-classes.reg" ]] || CLASSES_REV=5-base
+if [ "${1:-}" = run ] && [ -f "$MS365_HOME/prefix/pfx/system.reg" ] && [ "$(cat "$MS365_HOME/prefix/.ms365-classes" 2>/dev/null)" != "$CLASSES_REV" ]; then
+  { [[ ! -f "$R/office-classes.reg" ]] || "$R/ms365" exec regedit /S "$R/office-classes.reg" >/dev/null 2>&1; } && "$R/ms365" exec regedit /S "$R/wine-fixes.reg" >/dev/null 2>&1 &&
+    echo "$CLASSES_REV" > "$MS365_HOME/prefix/.ms365-classes"
+fi
+
+# Wait until Proton has started Outlook before attaching the repaint helper.
+if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_REDRAW:-1} == 1 && -f $redraw ]]; then
+  (
+    for _ in {1..60}; do
+      if outlook_running; then exec "$R/ms365" redraw watch; fi
+      sleep 0.5
+    done
+  ) </dev/null >/dev/null 2>&1 &
+fi
+source "$R/upstream/ms365.sh"

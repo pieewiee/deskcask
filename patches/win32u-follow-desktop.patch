@@ -1,0 +1,23 @@
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -2739,7 +2739,10 @@
+     }
+     else
+     {
+-        if (!read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual ) || is_detached_mode( &virtual ))
++        /* ms365: Proton keeps the previous virtual game resolution across
++         * host resizes. KWin can expose a 1024x768 placeholder between RDP
++         * connections. Office must follow the actual desktop on each probe. */
++        if (emulate_modeset || !read_source_mode( source->key, ENUM_CURRENT_SETTINGS, &virtual ) || is_detached_mode( &virtual ))
+             virtual = physical;
+         else
+             sync_mode_position( &virtual, &physical );
+@@ -2754,7 +2757,7 @@
+         }
+     }
+ 
+-    if (current == &detached || !read_source_mode( source->key, ENUM_REGISTRY_SETTINGS, &registry_mode ))
++    if (emulate_modeset || current == &detached || !read_source_mode( source->key, ENUM_REGISTRY_SETTINGS, &registry_mode ))
+         write_source_mode( source->key, ENUM_REGISTRY_SETTINGS, current );
+     else if (sync_mode_position( &registry_mode, &physical ))
+         write_source_mode( source->key, ENUM_REGISTRY_SETTINGS, &registry_mode );

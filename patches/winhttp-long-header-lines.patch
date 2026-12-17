@@ -1,0 +1,13 @@
+--- a/dlls/winhttp/request.c
++++ b/dlls/winhttp/request.c
+@@ -2637,7 +2637,9 @@
+     return ERROR_SUCCESS;
+ }
+ 
+-#define MAX_REPLY_LEN   1460
++/* ms365: was 1460, and longer header lines were cut off. SharePoint's SPOIDCRL cookie (Set-Cookie, about
++ * 1700 bytes) arrived truncated, the server rejected it and Office asked to sign in again, forever. */
++#define MAX_REPLY_LEN   16384
+ #define INITIAL_HEADER_BUFFER_LEN  512
+ 
+ static DWORD read_reply( struct request *request )

@@ -1,0 +1,87 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Maintenance(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        for name in ("tools/manage.py", "ms365", "versions.env", ".gitignore", "setup.sh"):
+            dest = self.root / name
+            dest.parent.mkdir(exist_ok=True)
+            shutil.copy2(ROOT / name, dest)
+        self.prefix = self.root / "data/prefix"
+        self.prefix.mkdir(parents=True)
+        (self.prefix / "pfx").symlink_to(".")
+        self.reg = self.prefix / "system.reg"
+        self.reg.write_text("before")
+        (self.root / "upstream").mkdir()
+        (self.root / "upstream/ms365.sh").write_text('echo "$@" > "$R/called"\n')
+
+    def cli(self, *args, fail=False):
+        result = subprocess.run(["./ms365", *args], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, not fail, result.stderr)
+        return result.stdout.strip()
+
+    def test_roundtrip(self):
+        self.cli("backup")
+        key = self.cli("backups")
+        self.reg.write_text("new")
+        self.cli("rollback", key, "--yes")
+        self.assertEqual(self.reg.read_text(), "before")
+        self.assertTrue((self.prefix / "pfx").is_symlink())
+        other, = set(self.cli("backups").splitlines()) - {key}
+        self.assertEqual((self.root / "backups" / other / "prefix/system.reg").read_text(), "new")
+        self.assertEqual((self.root / "backups").stat().st_mode & 0o077, 0)
+
+    def test_refuse_unsafe_restore(self):
+        self.cli("backup")
+        key = self.cli("backups")
+        self.cli("rollback", "../" + key, "--yes", fail=True)
+        self.cli("rollback", key, fail=True)
+        (self.root / "backups" / key / "versions.json").write_text("{}")
+        self.cli("rollback", key, "--yes", fail=True)
+        self.assertEqual(self.reg.read_text(), "before")
+
+    def test_busy_prefix(self):
+        process = subprocess.Popen(["sleep", "20"], env=dict(os.environ, WINEPREFIX=str(self.prefix / "pfx")))
+        try:
+            self.cli("backup", fail=True)
+            self.assertFalse((self.root / "backups").exists())
+        finally:
+            process.terminate()
+            process.wait()
+
+    def test_repair(self):
+        self.cli("repair")
+        self.assertEqual((self.root / "called").read_text().strip(), "install fixup")
+        self.assertEqual(len(self.cli("backups").splitlines()), 1)
+
+    def test_local_files_ignored(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], cwd=self.root, text=True)
+        git("init", "-q", "-b", "main")
+        for name in ("office-classes.reg", "local/start.sh", "runner/wine", "tools/debug.log",
+                     "sso/helper.py", "backups/prefix/user.reg", "patches/new.patch",
+                     "patches/windows.web/local.c", "dl/archive", "other.txt"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        git("add", ".")
+        self.assertEqual(set(git("ls-files").splitlines()),
+                         {"ms365", "versions.env", "setup.sh", "tools/manage.py", ".gitignore"})
+        git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+            "-c", "commit.gpgsign=false", "commit", "-qm", "test")
+        self.cli("testing", "init", "--office-version", "16.0.12345.12345")
+        target = self.root / "testing"
+        self.assertFalse((target / "data").exists())
+        self.assertIn("16.0.12345.12345", (target / "versions.env").read_text())
+        self.assertNotIn("16.0.12345.12345", (self.root / "versions.env").read_text())
+        self.cli("testing", "init", fail=True)

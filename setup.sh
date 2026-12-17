@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Build the local Microsoft 365 runtime for x86-64 Linux.
+#   ./setup.sh upstream  Fetch or validate the pinned installer
+#   ./setup.sh fetch     Fetch upstream, runner, compiler, fonts and Direct2D
+#   ./setup.sh all       Fetch dependencies and build shims and utilities
+#   ./setup.sh wayland   Build the patched Wine libraries with Podman, including winefix
+#   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
+#   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
+set -euo pipefail
+R=$(cd "$(dirname "$0")" && pwd)
+source "$R/versions.env"
+extra_sources=()
+if [[ -f "$R/local/build.sh" ]]; then source "$R/local/build.sh"; fi
+upstream() (
+  set -e
+  if [[ ! -e "$R/upstream" ]]; then
+    tmp=$(mktemp -d "$R/.upstream.XXXXXX")
+    trap 'rm -rf -- "$tmp"' EXIT
+    git init -q "$tmp"
+    git -C "$tmp" remote add origin https://github.com/Tombert/office365_flake.git
+    git -C "$tmp" fetch --no-tags --depth=1 origin "$UPSTREAM_REV"
+    git -C "$tmp" checkout -q --detach "$UPSTREAM_REV"
+    mv -T "$tmp" "$R/upstream"
+    trap - EXIT
+  fi
+  [[ -d "$R/upstream/.git" && $(git -C "$R/upstream" rev-parse HEAD) == "$UPSTREAM_REV" ]] &&
+    [[ -z $(git -C "$R/upstream" status --porcelain) ]] || {
+    echo "Unexpected upstream version or uncommitted changes. Review upstream/ before rebuilding." >&2
+    exit 1
+  }
+)
+
+DL=$R/dl; mkdir -p "$DL" "$R/runner" "$R/shims"
+get() { [ -s "$DL/$2" ] || { echo "== $2"; curl -fL --retry 3 -o "$DL/$2.part" "$1" && mv "$DL/$2.part" "$DL/$2"; }; }
+
+fetch() {
+  upstream
+  local gh=https://github.com
+  get $gh/GloriousEggroll/proton-ge-custom/releases/download/$GE/$GE-x86_64.tar.gz $GE.tar.gz
+  get $gh/Open-Wine-Components/umu-launcher/releases/download/$UMU/umu-launcher-$UMU-zipapp.tar umu.tar
+  get https://ziglang.org/download/$ZIG/zig-x86_64-linux-$ZIG.tar.xz zig.tar.xz
+  get $gh/microsoft/Selawik/releases/download/1.01/Selawik_Release.zip selawik.zip
+  (cd "$DL" && sha256sum -c "$R/downloads.sha256")
+  [ -d "$R/runner/$GE" ] || { tar -xzf "$DL/$GE.tar.gz" -C "$R/runner"; mv "$R/runner/$GE-x86_64" "$R/runner/$GE" 2>/dev/null || true; }
+  [ -x "$R/runner/umu/umu-run" ] || tar -xf "$DL/umu.tar" -C "$R/runner"
+  [ -x "$R/runner/zig/zig" ] || { mkdir -p "$R/runner/zig"; tar -xJf "$DL/zig.tar.xz" -C "$R/runner/zig" --strip-components=1; }
+  [ -f "$R/shims/fonts/selawk.ttf" ] || { mkdir -p "$R/shims/fonts"; unzip -ojq "$DL/selawik.zip" '*.ttf' -d "$R/shims/fonts"; }
+  # Use a recent Direct2D library for ribbon rendering. See upstream/d2d1-fix.
+  [ -s "$DL/d2d1.dll" ] || podman run --rm --security-opt label=disable -v "$DL:/out" registry.fedoraproject.org/fedora:45 sh -ec '
+    dnf -yq install cpio >/dev/null; cd /tmp; dnf -yq download wine-core.x86_64 >/dev/null
+    rpm2cpio wine-core-*.rpm | cpio -idmu --quiet "*x86_64-windows/d2d1.dll"
+    cp "$(find . -name d2d1.dll | head -1)" /out/d2d1.dll; rpm -qp --qf "%{VERSION}-%{RELEASE}\n" wine-core-*.rpm > /out/wine-dlls.version'
+}
+
+redraw() (
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.c" -luser32
+  mv -f "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.exe"
+)
+
+shims() {
+  upstream
+  local zig=$R/runner/zig/zig U=$R/upstream b=$R/shims/build
+  export ZIG_GLOBAL_CACHE_DIR=$b/zig-cache ZIG_LOCAL_CACHE_DIR=$b/zig-local
+  [ -x "$b/venv/bin/python" ] || { python3 -m venv "$b/venv"; "$b/venv/bin/pip" -q install pefile==2024.8.26; }
+  mkdir -p "$b"; cd "$b"
+  "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/sppc.dll" "$U/sppc/sppc.c"
+  "$b/venv/bin/python" -I "$U/ole32-shim/gen-def.py" "$R/runner/$GE/files/lib/wine/x86_64-windows/ole32.dll" "$b/ole32.def"
+  # Apply the passive second instance fix before linking the shim.
+  cp -f "$U/ole32-shim/shim.c" "$b/shim.c"; patch -s "$b/shim.c" < "$R/patches/shim-passive-instance.diff"
+  "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ole32.dll" "$b/shim.c" "$b/ole32.def" "${extra_sources[@]}"
+  "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ms365uia.dll" "$U/uia-shim/uia.c" -lole32 -luuid
+  # Override the Wine signature at offset 64 so Proton loads the library as native.
+  for f in d2d1.dll; do
+    cp -f "$DL/$f" "$R/shims/$f"
+    [ "$(dd if="$R/shims/$f" bs=1 skip=64 count=16 2>/dev/null)" = "Wine builtin DLL" ] || { echo "$f: missing Wine signature" >&2; exit 1; }
+    printf 'ms365 native DLL' | dd of="$R/shims/$f" bs=1 seek=64 count=16 conv=notrunc 2>/dev/null
+  done
+  "$zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/wintool.exe" "$R/tools/wintool.c" -lgdi32; rm -f "$R"/tools/*.pdb
+  redraw
+  rm -f "$R"/shims/*.pdb "$R"/shims/*.lib; ls -la "$R"/shims/*.dll
+}
+
+wayland() {
+  upstream
+  grep -qxF "TAG=$GE" "$R/upstream/wayland-fix/build.sh" || { echo "Runner version does not match the Wine build" >&2; exit 1; }
+  local w=$R/shims/build/wayland so=$R/runner/$GE/files/lib/wine/x86_64-unix/winewayland.so
+  mkdir -p "$w/bin" "$w/src"; cp -f "$R"/upstream/wayland-fix/{build.sh,*.patch} "$w/src/"
+  [ -z "$(ls "$R"/patches/*.patch 2>/dev/null)" ] || cp -f "$R"/patches/*.patch "$w/src/"
+  # Apply local patches after the three upstream changes.
+  for p in "$R"/patches/*.patch; do [ ! -f "$p" ] || sed -i "/touch-as-mouse.patch\"$/a patch -p1 < \"\$here/$(basename "$p")\"" "$w/src/build.sh"; done
+  printf '#!/bin/sh\n[ "$1" = run ] && { shift; exec podman run --userns=keep-id --security-opt label=disable "$@"; }\nexec podman "$@"\n' > "$w/bin/docker"; chmod +x "$w/bin/docker"
+  PATH="$w/bin:$PATH" bash "$w/src/build.sh" "$w/work"
+  [ -f "$so.orig" ] || cp -p "$so" "$so.orig"
+  install -m755 "$w/src/winewayland.so" "$so"; sha256sum "$so" "$so.orig"
+  winefix
+}
+
+winefix() {  # Reuse the build tree and SDK from the wayland step.
+  local B=$R/shims/build/wayland/work lib=$R/runner/$GE/files/lib/wine p f
+  local img; img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
+  for p in "$R"/patches/*.patch; do  # Skip patches already applied by the wayland step.
+    patch -d "$B/proton-ge-custom/wine" -p1 -R -s -f --dry-run < "$p" >/dev/null 2>&1 || patch -d "$B/proton-ge-custom/wine" -p1 < "$p"
+  done
+  # Wine windows.web with IVector<IJsonValue> support for JsonArray.
+  cp -f "$R"/patches/windows.web/* "$B/proton-ge-custom/wine/dlls/windows.web/"
+  podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
+    "$img" bash -euc "{ make depend && make -j\$(nproc) dlls/winex11.drv/winex11.so dlls/win32u/win32u.so dlls/winhttp/x86_64-windows/winhttp.dll dlls/windows.web/x86_64-windows/windows.web.dll dlls/combase/x86_64-windows/combase.dll; } > build-fix.log 2>&1 || { tail -40 build-fix.log; exit 1; }
+      strip -o $B/winex11.so dlls/winex11.drv/winex11.so; strip -o $B/win32u.so dlls/win32u/win32u.so
+      for d in winhttp windows.web combase; do x86_64-w64-mingw32-strip -o $B/\$d.dll dlls/\$d/x86_64-windows/\$d.dll 2>/dev/null || cp dlls/\$d/x86_64-windows/\$d.dll $B/\$d.dll; done"
+  for f in x86_64-unix/winex11.so x86_64-unix/win32u.so x86_64-windows/winhttp.dll x86_64-windows/windows.web.dll x86_64-windows/combase.dll; do
+    [ -f "$lib/$f.orig" ] || cp -p "$lib/$f" "$lib/$f.orig"
+    install -m755 "$B/${f##*/}" "$lib/$f"; sha256sum "$lib/$f" "$lib/$f.orig"
+  done
+}
+
+desktop() {
+  [[ ! -e "$R/.testing" ]] || { echo "Desktop integration is disabled for testing checkouts" >&2; exit 1; }
+  local o="$R/data/prefix/pfx/drive_c/Program Files/Microsoft Office/root/Office16" a=~/.local/share/applications
+  local i=~/.local/share/icons/hicolor/256x256/apps t g; t=$(mktemp -d); mkdir -p "$a" "$i"
+  while read -r n app exe name mime; do
+    [ -f "$o/$exe.EXE" ] || continue
+    g=$(wrestool -l -t 14 "$o/$exe.EXE" | sed -n 's/.*--name=\([^ ]*\).*/\1/p' | head -1)
+    # Extract the largest image from the first icon group.
+    wrestool -x -t 14 -n "$g" -o "$t/$app.ico" "$o/$exe.EXE" 2>/dev/null &&
+      magick "$t/$app.ico[$(magick identify -format '%w %s\n' "$t/$app.ico" | sort -rn | head -1 | cut -d' ' -f2)]" "$i/ms365-$app.png"
+    printf '%s\n' '[Desktop Entry]' Type=Application "Name=Microsoft $name" "Exec=$R/ms365 run $app %f" "Icon=ms365-$app" \
+      'Categories=Office;' "MimeType=$mime" "StartupWMClass=steam_app_36500000$n" > "$a/ms365-$app.desktop"
+  done <<'APPS'
+1 word WINWORD Word application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/rtf;
+2 excel EXCEL Excel application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;text/csv;
+3 powerpoint POWERPNT PowerPoint application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;
+4 outlook OUTLOOK Outlook x-scheme-handler/mailto;
+5 onenote ONENOTE OneNote
+APPS
+  mkdir -p ~/.local/bin
+  rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
+}
+
+case "${1:-}" in redraw) redraw;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,8p "$0";; esac

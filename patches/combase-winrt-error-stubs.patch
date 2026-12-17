@@ -1,0 +1,84 @@
+--- a/dlls/combase/combase.spec	2026-12-17 01:36:37.292626253 +0100
++++ b/dlls/combase/combase.spec	2026-12-17 01:36:37.306238349 +0100
+@@ -288,8 +288,8 @@
+ @ stdcall PropVariantCopy(ptr ptr)
+ @ stub ReleaseFuncDescs
+ @ stdcall RoActivateInstance(ptr ptr)
+-@ stub RoCaptureErrorContext
+-@ stub RoClearError
++@ stdcall RoCaptureErrorContext(long)
++@ stdcall RoClearError()
+ @ stub RoFailFastWithErrorContext
+ @ stub RoFreeParameterizedTypeExtra
+ @ stub RoGetActivatableClassRegistration
+@@ -310,13 +310,13 @@
+ @ stdcall RoRegisterActivationFactories(ptr ptr long ptr)
+ @ stdcall RoRegisterForApartmentShutdown(ptr ptr ptr)
+ @ stub RoReportCapabilityCheckFailure
+-@ stub RoReportFailedDelegate
++@ stdcall RoReportFailedDelegate(ptr ptr)
+ @ stdcall RoReportUnhandledError(ptr)
+ @ stub RoResolveRestrictedErrorInfoReference
+ @ stub RoRevokeActivationFactories
+ @ stdcall RoSetErrorReportingFlags(long)
+-@ stub RoTransformError
+-@ stub RoTransformErrorW
++@ stdcall RoTransformError(long long ptr)
++@ stdcall RoTransformErrorW(long long long wstr)
+ @ stdcall RoUninitialize()
+ @ stub RoUnregisterForApartmentShutdown
+ @ stub SetCleanupFlag
+--- a/dlls/combase/roapi.c	2026-12-17 01:36:37.292661530 +0100
++++ b/dlls/combase/roapi.c	2026-12-17 01:36:37.306286201 +0100
+@@ -588,3 +588,51 @@
+ 
+     return REGDB_E_CLASSNOTREG;
+ }
++
++/* ms365: the functions below were stubs in the spec file, and calling such a stub aborts the process.
++ * C++/WinRT code calls them on ordinary error paths: Outlook's react-native-win32 calls RoTransformError
++ * after any failed HTTP request and died about 40 seconds after start. Reporting nothing is harmless. */
++
++/***********************************************************************
++ *      RoTransformError (combase.@)
++ */
++BOOL WINAPI RoTransformError(HRESULT old_error, HRESULT new_error, HSTRING message)
++{
++    FIXME("%#lx, %#lx, %s: stub\n", old_error, new_error, debugstr_hstring(message));
++    return FALSE;
++}
++
++/***********************************************************************
++ *      RoTransformErrorW (combase.@)
++ */
++BOOL WINAPI RoTransformErrorW(HRESULT old_error, HRESULT new_error, UINT max_len, const WCHAR *message)
++{
++    FIXME("%#lx, %#lx, %u, %s: stub\n", old_error, new_error, max_len, debugstr_wn(message, max_len));
++    return FALSE;
++}
++
++/***********************************************************************
++ *      RoCaptureErrorContext (combase.@)
++ */
++HRESULT WINAPI RoCaptureErrorContext(HRESULT error)
++{
++    FIXME("%#lx: stub\n", error);
++    return S_OK;
++}
++
++/***********************************************************************
++ *      RoClearError (combase.@)
++ */
++void WINAPI RoClearError(void)
++{
++    FIXME("stub\n");
++}
++
++/***********************************************************************
++ *      RoReportFailedDelegate (combase.@)
++ */
++HRESULT WINAPI RoReportFailedDelegate(IUnknown *delegate, IRestrictedErrorInfo *info)
++{
++    FIXME("%p, %p: stub\n", delegate, info);
++    return S_OK;
++}

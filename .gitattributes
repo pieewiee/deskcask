@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# Unified diffs require a space on empty context lines.
+*.patch whitespace=-blank-at-eol
+*.diff whitespace=-blank-at-eol

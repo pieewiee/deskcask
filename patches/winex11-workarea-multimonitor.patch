@@ -1,0 +1,82 @@
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -1170,6 +1170,70 @@
+     free( adapters );
+ }
+ 
++/* _NET_WORKAREA is a single rectangle for the whole desktop. With monitors of different sizes
++ * KWin (which has no _GTK_WORKAREAS) reports e.g. the bottom of the smallest monitor minus its
++ * panel, and intersecting that with a larger monitor cuts its work area short by the difference
++ * in size: maximized windows then end 100+ pixels above the panel. Assume instead that every
++ * monitor has the same panel on an edge: per edge, the smallest gap between the work area and
++ * a monitor edge at or beyond it is the panel size.
++ * ponytail: a guess. Where only some monitors have a panel on an edge, the others lose that
++ * panel's size; with panels of different sizes a window can end under the larger one. Exact
++ * needs per-monitor struts, which KWin does not publish to X11 clients (use _GTK_WORKAREAS
++ * if it ever does). */
++static RECT xrandr_get_work_area( XRRScreenResources *resources, const RECT *monitor )
++{
++    RECT work = get_work_area( monitor ), area, rc, ret;
++    int i, format, gap[4] = {-1, -1, -1, -1};   /* left, top, right, bottom */
++    unsigned long count, remaining;
++    XRRCrtcInfo *info;
++    long *data;
++    Atom type;
++
++    if (!XGetWindowProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_GTK_WORKAREAS_D0),
++                             0, ~0, False, XA_CARDINAL, &type, &format, &count, &remaining,
++                             (unsigned char **)&data ))
++    {
++        BOOL exact = type == XA_CARDINAL && format == 32 && count >= 4;
++        XFree( data );
++        if (exact) return work;
++    }
++    if (XGetWindowProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_NET_WORKAREA),
++                            0, ~0, False, XA_CARDINAL, &type, &format, &count, &remaining,
++                            (unsigned char **)&data ))
++        return work;
++    if (type != XA_CARDINAL || format != 32 || count < 4)
++    {
++        XFree( data );
++        return work;
++    }
++    SetRect( &area, data[0], data[1], data[0] + data[2], data[1] + data[3] );
++    XFree( data );
++
++    for (i = 0; i < resources->ncrtc; i++)
++    {
++        if (!(info = pXRRGetCrtcInfo( gdi_display, resources, resources->crtcs[i] ))) continue;
++        if (info->mode && info->width && info->height)
++        {
++            SetRect( &rc, info->x, info->y, info->x + info->width, info->y + info->height );
++            if (rc.left <= area.left && (gap[0] < 0 || area.left - rc.left < gap[0])) gap[0] = area.left - rc.left;
++            if (rc.top <= area.top && (gap[1] < 0 || area.top - rc.top < gap[1])) gap[1] = area.top - rc.top;
++            if (rc.right >= area.right && (gap[2] < 0 || rc.right - area.right < gap[2])) gap[2] = rc.right - area.right;
++            if (rc.bottom >= area.bottom && (gap[3] < 0 || rc.bottom - area.bottom < gap[3])) gap[3] = rc.bottom - area.bottom;
++        }
++        pXRRFreeCrtcInfo( info );
++    }
++
++    ret = *monitor;
++    if (gap[0] >= 0) ret.left += gap[0];
++    if (gap[1] >= 0) ret.top += gap[1];
++    if (gap[2] >= 0) ret.right -= gap[2];
++    if (gap[3] >= 0) ret.bottom -= gap[3];
++    if (ret.left >= ret.right || ret.top >= ret.bottom) return work;
++    TRACE( "monitor %s work %s (single-rect _NET_WORKAREA gave %s)\n", wine_dbgstr_rect( monitor ),
++           wine_dbgstr_rect( &ret ), wine_dbgstr_rect( &work ) );
++    return ret;
++}
++
+ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **new_monitors, int *count )
+ {
+     struct gdi_monitor *realloc_monitors, *monitors = NULL;
+@@ -1251,7 +1315,7 @@
+                 {
+                     SetRect( &monitors[monitor_count].rc_monitor, crtc_info->x, crtc_info->y,
+                              crtc_info->x + crtc_info->width, crtc_info->y + crtc_info->height );
+-                    monitors[monitor_count].rc_work = get_work_area( &monitors[monitor_count].rc_monitor );
++                    monitors[monitor_count].rc_work = xrandr_get_work_area( screen_resources, &monitors[monitor_count].rc_monitor );
+ 
+                     if (is_crtc_primary( primary_rect, crtc_info ))
+                         primary_index = monitor_count;

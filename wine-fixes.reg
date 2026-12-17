@@ -1,0 +1,22 @@
+Windows Registry Editor Version 5.00
+
+; Register JsonArray from the patched windows.web library required by Outlook.
+[HKEY_LOCAL_MACHINE\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Json.JsonArray]
+"DllPath"="C:\\windows\\system32\\windows.web.dll"
+
+; Remove any old native override so the patched Wine library loads.
+[HKEY_CURRENT_USER\Software\Wine\DllOverrides]
+"windows.web"=-
+
+; Office follows the Windows app theme. Set both values to 1 for light mode.
+[HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize]
+"AppsUseLightTheme"=dword:00000000
+"SystemUsesLightTheme"=dword:00000000
+
+; Disable ribbon animations to reduce latency. Set to 0 to restore them.
+[HKEY_CURRENT_USER\Software\Microsoft\Office\16.0\Common\Graphics]
+"DisableAnimations"=dword:00000001
+
+; Skip SDL controller detection in this prefix. Keep other WineBus drivers active.
+[HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\WineBus]
+"Enable SDL"=dword:00000000

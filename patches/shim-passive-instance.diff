@@ -1,0 +1,19 @@
+--- a/ole32-shim/shim.c
++++ b/ole32-shim/shim.c
+@@ -2025,7 +2025,15 @@
+     (void)reserved;
+     if (reason == DLL_PROCESS_ATTACH) {
+         DisableThreadLibraryCalls(inst);
+-        if (other_instance_active(inst)) { OutputDebugStringA("ms365 ole32 shim: second instance, passive"); return TRUE; }
++        if (other_instance_active(inst)) {
++            /* ms365 (o365 project): combase may ask this passive copy for the Windows.Web.Http stand-ins
++             * (DllGetActivationFactory, registered as ms365shim.dll). resolve_winrt() goes through
++             * real_GetProcAddress, which only the active copy sets up: without it the call jumps to NULL and
++             * react-native-win32 (Outlook) loops in handled access violations forever. */
++            real_GetProcAddress = (pGetProcAddress)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetProcAddress");
++            OutputDebugStringA("ms365 ole32 shim: second instance, passive");
++            return TRUE;
++        }
+         /* capture the genuine entry points before any import slot is rewritten */
+         HMODULE k32 = GetModuleHandleA("kernel32.dll");
+         real_GetProcAddress = (pGetProcAddress)GetProcAddress(k32, "GetProcAddress");
