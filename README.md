@@ -46,6 +46,20 @@ The full `./setup.sh wayland` step includes the fix. On an existing installation
 
 To compare launch modes, exit OneNote completely between runs. Use `MS365_WAYLAND=0 ./ms365 run onenote` to keep the Direct2D fix on XWayland. Use `MS365_ONENOTE_FIX=0 ./ms365 run onenote` to select the previous graphics settings. Verify the ribbon, both lists and page contents after opening a notebook and resizing the window.
 
+### OneNote search and startup crashes
+
+The notebook indexer can crash shortly after opening a notebook when Wine cannot activate [Windows.Data.Text.WordsSegmenter](https://learn.microsoft.com/en-us/uwp/api/windows.data.text.wordssegmenter). The local `ms365text.dll` provides word boundaries and UTF-16 offsets in memory. It keeps indexing enabled. It uses basic Unicode character classes for all languages, so dictionary segmentation, alternate forms and some punctuation can differ from Windows.
+
+`./setup.sh all` builds the DLL. The first OneNote launch installs it in the Office prefix and registers the WinRT class for that prefix. Other apps in this prefix can also request the class. To upgrade an existing installation, close OneNote and run the following commands.
+
+```sh
+./setup.sh text
+./ms365 test-text
+./ms365 run onenote
+```
+
+The integration test refreshes the registration, activates the class through Wine and checks synthetic text, including German words, combining accents and UTF-16 offsets after an emoji. It does not open a notebook. Check notebook sync and try a search after the index has had time to build.
+
 ### Outlook rendering
 
 When black UI elements persist until the mouse moves over them, try `./ms365 redraw`. This asks visible Outlook windows to repaint without focusing them. A helper starts automatically with Outlook and combines bursts of focus, visibility, selection and window changes into one repaint after 180 ms of quiet. It exits with Outlook. It does not inspect messages or simulate input.

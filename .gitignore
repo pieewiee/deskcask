@@ -14,11 +14,14 @@
 !/tests/
 /tests/*
 !/tests/test_manage.py
+!/tests/word-segmenter.cpp
 !/tools/
 /tools/*
 !/tools/manage.py
 !/tools/umu-run
 !/tools/wintool.c
+!/tools/word-segmenter.cpp
+!/tools/word-segmenter.h
 !/tools/outlook-redraw.c
 !/tools/c2r-classes.py
 !/patches/

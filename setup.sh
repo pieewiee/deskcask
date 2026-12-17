@@ -6,6 +6,7 @@
 #   ./setup.sh wayland   Build the patched Wine libraries with Podman, including winefix
 #   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
+#   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
@@ -59,6 +60,17 @@ redraw() (
   mv -f "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.exe"
 )
 
+build_text() (
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  local flags=(-target x86_64-windows-gnu -O2 -Wall -std=c++17 -fno-exceptions -fno-rtti -nostdlib++ -s)
+  local libs=(-lole32 -luuid -lapi-ms-win-core-winrt-string-l1-1-0)
+  "$R/runner/zig/zig" cc "${flags[@]}" -shared -o "$R/shims/ms365text.new.dll" \
+    "$R/tools/word-segmenter.cpp" "${libs[@]}"
+  "$R/runner/zig/zig" cc "${flags[@]}" -o "$R/tools/word-segmenter-test.exe" \
+    "$R/tests/word-segmenter.cpp" "${libs[@]}" -lapi-ms-win-core-winrt-l1-1-0
+  mv -f "$R/shims/ms365text.new.dll" "$R/shims/ms365text.dll"
+)
+
 shims() {
   upstream
   local zig=$R/runner/zig/zig U=$R/upstream b=$R/shims/build
@@ -79,6 +91,7 @@ shims() {
   done
   "$zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/wintool.exe" "$R/tools/wintool.c" -lgdi32; rm -f "$R"/tools/*.pdb
   redraw
+  build_text
   rm -f "$R"/shims/*.pdb "$R"/shims/*.lib; ls -la "$R"/shims/*.dll
 }
 
@@ -178,4 +191,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in onenote) onenote;; redraw) redraw;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,9p "$0";; esac
+case "${1:-}" in onenote) onenote;; text) build_text;; redraw) redraw;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,10p "$0";; esac

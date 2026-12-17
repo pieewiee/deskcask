@@ -8,6 +8,7 @@ case "${1:-help}" in
   doctor|test|backup|backups|rollback|testing|repair) exec python3 "$R/tools/manage.py" "$@" ;;
   help|-h|--help)
     python3 "$R/tools/manage.py" --help
+    echo "OneNote: test-text (register and test the word segmenter)"
     echo "Office: install [fixup] | run word|excel|powerpoint|outlook|onenote [file] | status | redraw | kill"
     exit 0 ;;
 esac
@@ -101,6 +102,28 @@ CLASSES_REV=5
 if [ "${1:-}" = run ] && [ -f "$MS365_HOME/prefix/pfx/system.reg" ] && [ "$(cat "$MS365_HOME/prefix/.ms365-classes" 2>/dev/null)" != "$CLASSES_REV" ]; then
   { [[ ! -f "$R/office-classes.reg" ]] || "$R/ms365" exec regedit /S "$R/office-classes.reg" >/dev/null 2>&1; } && "$R/ms365" exec regedit /S "$R/wine-fixes.reg" >/dev/null 2>&1 &&
     echo "$CLASSES_REV" > "$MS365_HOME/prefix/.ms365-classes"
+fi
+
+# Install only in this prefix, on demand. Leave other Wine profiles untouched.
+if [[ ${1:-} == test-text || ( ${1:-} == run && ${2:-} == onenote && -f $R/shims/ms365text.dll ) ]]; then
+  system32=$MS365_PREFIX/pfx/drive_c/windows/system32
+  [[ -d $system32 && -f $R/shims/ms365text.dll ]] || {
+    echo "Initialize Office and run ./setup.sh text first" >&2
+    exit 1
+  }
+  if ! cmp -s "$R/shims/ms365text.dll" "$system32/ms365text.dll"; then
+    tmp=$(mktemp "$system32/ms365text.XXXXXX")
+    install -m755 "$R/shims/ms365text.dll" "$tmp"
+    mv -f "$tmp" "$system32/ms365text.dll"
+  fi
+  if [[ ! -f $MS365_PREFIX/.ms365-text || ${1:-} == test-text ]]; then
+    "$R/ms365" exec reg add 'HKLM\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Text.WordsSegmenter' \
+      /v DllPath /t REG_SZ /d 'C:\windows\system32\ms365text.dll' /f
+    touch "$MS365_PREFIX/.ms365-text"
+  fi
+  if [[ ${1:-} == test-text ]]; then
+    exec "$R/ms365" exec "$R/tools/word-segmenter-test.exe"
+  fi
 fi
 
 # Wait until Proton has started Outlook before attaching the repaint helper.

@@ -60,6 +60,33 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(launch("outlook"), "0 default")
         self.assertEqual(launch(WINEDLLOVERRIDES="custom=n"), "1 custom=n;d2d1=b")
 
+    def test_onenote_text_install(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text('echo "$@" >> "$R/calls"\n')
+        pgrep = self.root / "tools/pgrep"
+        pgrep.write_text("#!/bin/sh\nexit 1\n")
+        pgrep.chmod(0o755)
+        source = self.root / "shims/ms365text.dll"
+        source.parent.mkdir()
+        source.write_bytes(b"first")
+        dest = self.prefix / "drive_c/windows/system32/ms365text.dll"
+        dest.parent.mkdir(parents=True)
+        self.cli("run", "word")
+        self.assertFalse(dest.exists())
+        self.cli("run", "onenote")
+        self.assertEqual(dest.read_bytes(), b"first")
+        source.write_bytes(b"updated")
+        self.cli("run", "onenote")
+        self.assertEqual(dest.read_bytes(), b"updated")
+        calls = (self.root / "calls").read_text()
+        self.assertEqual(calls.count("exec reg add"), 1)
+        self.assertIn("Windows.Data.Text.WordsSegmenter", calls)
+        self.assertIn(r"C:\windows\system32\ms365text.dll", calls)
+        self.cli("test-text")
+        calls = (self.root / "calls").read_text()
+        self.assertEqual(calls.count("exec reg add"), 2)
+        self.assertTrue(calls.strip().endswith("/tools/word-segmenter-test.exe"))
+
     def test_roundtrip(self):
         self.cli("backup")
         key = self.cli("backups")
