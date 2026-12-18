@@ -87,6 +87,18 @@ static void assign_slot(RECT pos, const WCHAR *label)
     }
 }
 
+/* NetUI reports the small phone icon and the full chat button at the
+ * same top coordinate. Keep the larger hit area centered horizontally
+ * but align both visible buttons to the chat row. */
+static void align_actions(RECT chat, RECT *call)
+{
+    if (IsRectEmpty(&chat) || IsRectEmpty(call)) return;
+    int side=chat.bottom-chat.top;
+    if (abs(call->top-chat.top)>side/2) return;
+    int left=(call->left+call->right-side)/2;
+    SetRect(call,left,chat.top,left+side,chat.bottom);
+}
+
 static void action_slots(const Card *c)
 {
     HWND ui=FindWindowExW(c->card,NULL,L"NetUIHWND",NULL);
@@ -141,6 +153,7 @@ static void action_slots(const Card *c)
         if (end+width+12<=c->rect.right-c->rect.left)
             SetRect(&actions[CALL].slot,end+4,chat.top,end+4+width,chat.bottom);
     }
+    align_actions(chat,&actions[CALL].slot);
     for (int i=0;i<ACTIONS;i++) actions[i].in_row=!IsRectEmpty(&actions[i].slot);
 }
 

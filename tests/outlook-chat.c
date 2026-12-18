@@ -76,6 +76,9 @@ static int card_test(void)
     if (!IsRectEmpty(&actions[CALL].slot)) return 22;
     assign_slot(phone,L"telefon");
     if (!EqualRect(&actions[CALL].slot,&expected)) return 23;
+    RECT chat={169,99,193,123}, aligned={97,99,121,123};
+    align_actions(chat,&actions[CALL].slot);
+    if (!EqualRect(&actions[CALL].slot,&aligned)) return 24;
     HWND card=fake_window(NULL,L"Net UI Tool Window Layered",L"",-9000,-9000,356,517);
     HWND ui=fake_window(card,L"NetUIHWND",L"",0,0,356,517);
     DWORD pid=GetCurrentProcessId();
