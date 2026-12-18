@@ -60,6 +60,12 @@ The notebook indexer can crash shortly after opening a notebook when Wine cannot
 
 The integration test refreshes the registration, activates the class through Wine and checks synthetic text, including German words, combining accents and UTF-16 offsets after an emoji. It does not open a notebook. Check notebook sync and try a search after the index has had time to build.
 
+### Outlook startup and exit diagnostics
+
+The launcher joins a running Wine server even while Office is still starting. It coalesces repeated plain Outlook launches for up to 60 seconds while waiting for the first process. Once Outlook is running, a plain launch requests the existing window with [Outlook's /recycle switch](https://support.microsoft.com/en-gb/office/lifecycle/command-line-switches-for-microsoft-office-products). Files and explicit options are passed through separately. Starting another app never issues a prefix-wide stop.
+
+The repaint helper reports the Windows process exit code when it observes Outlook exit. For desktop launches, check `journalctl --user -b -g 'Outlook exit status:'`. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
+
 ### Outlook rendering
 
 When black UI elements persist until the mouse moves over them, try `./ms365 redraw`. This asks visible Outlook windows to repaint without focusing them. A helper starts automatically with Outlook and combines bursts of focus, visibility, selection and window changes into one repaint after 180 ms of quiet. It exits with Outlook. It does not inspect messages or simulate input.

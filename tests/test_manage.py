@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +30,52 @@ class Maintenance(unittest.TestCase):
         result = subprocess.run(["./ms365", *args], cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, not fail, result.stderr)
         return result.stdout.strip()
+
+    def test_outlook_reuse_and_start_race(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text(
+            'echo "${PROTON_VERB:-default} $*" >> "$R/launches"\n'
+            'if [[ -v HOLD_START ]]; then read -r _; fi\n')
+        pgrep = self.root / "tools/pgrep"
+        pgrep.write_text(
+            '#!/bin/sh\n'
+            'if [ "$1" = -f ]; then exit 0; fi\n'
+            'if [ -n "$FAKE_OUTLOOK_PID" ]; then echo "$FAKE_OUTLOOK_PID"; fi\n')
+        pgrep.chmod(0o755)
+        log = self.root / "launches"
+        cmd = ["./ms365", "run", "outlook"]
+        env = dict(PATH=os.environ["PATH"], HOLD_START="1")
+        with subprocess.Popen(cmd, cwd=self.root, env=env, stdin=subprocess.PIPE, text=True) as first:
+            try:
+                for _ in range(150):
+                    if log.exists() and log.stat().st_size:
+                        break
+                    time.sleep(.02)
+                self.assertEqual(log.read_text().splitlines(), ["run run outlook"])
+                self.cli("run", "outlook")
+                self.assertEqual(log.read_text().splitlines(), ["run run outlook"])
+                self.cli("run", "outlook", "appointment.ics")
+                self.cli("run", "word")
+                self.assertEqual(log.read_text().splitlines()[1:],
+                                 ["run run outlook appointment.ics", "run run word"])
+            finally:
+                first.communicate("done\n", timeout=5)
+        for _ in range(100):
+            if subprocess.run(["flock", "-n", self.root / "data/.outlook-start.lock", "true"]).returncode == 0:
+                break
+            time.sleep(.02)
+        for prefix, recycle in ((self.prefix / "pfx", True), (self.root / "other", False)):
+            with subprocess.Popen(["sleep", "20"], env={"WINEPREFIX": str(prefix) + "/"}) as app:
+                try:
+                    env = dict(PATH=os.environ["PATH"], FAKE_OUTLOOK_PID=str(app.pid))
+                    subprocess.run(cmd, cwd=self.root, env=env, check=True, timeout=5)
+                    last = log.read_text().splitlines()[-1]
+                    if recycle:
+                        self.assertTrue(last.startswith("run exec ") and last.endswith("/OUTLOOK.EXE /recycle"))
+                    else:
+                        self.assertEqual(last, "run run outlook")
+                finally:
+                    app.terminate()
 
     def test_onenote_graphics_scope(self):
         # A fake upstream records the launcher environment without starting Wine.

@@ -19,7 +19,7 @@ static BOOL outlook(HWND h)
 
 static BOOL CALLBACK find_window(HWND h, LPARAM once)
 {
-    if (!outlook(h) || !IsWindowVisible(h) || IsIconic(h)) return TRUE;
+    if (!outlook(h) || !IsWindowVisible(h) || (once && IsIconic(h))) return TRUE;
     if (!once) {
         GetWindowThreadProcessId(h, &target);
         pending = h;
@@ -130,7 +130,7 @@ int main(int argc, char **argv)
         if (!target) Sleep(500);
     }
     if (!target) return 4;
-    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, target);
+    HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
     if (!process) return 5;
     const DWORD events[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
         EVENT_OBJECT_SHOW, EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION,
@@ -158,6 +158,10 @@ int main(int argc, char **argv)
             DispatchMessageW(&msg);
         }
     }
+    DWORD status;
+    if (GetExitCodeProcess(process, &status) && status != STILL_ACTIVE)
+        printf("Outlook exit status: 0x%08lx\n", status);
+    CloseHandle(process);
     printf("Outlook redraws: %u, header redraws: %u\n", paints, repaired);
     return 0;
 }

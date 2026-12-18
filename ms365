@@ -57,17 +57,10 @@ if [ "${1:-}" = run ]; then
   export MS365_GAMEID="${MS365_GAMEID:-umu-36500000$n}"
 fi
 
-office_app_running() {
-  local p
-  for p in $(pgrep -f '^C:.*Office16.(EXCEL|WINWORD|POWERPNT|OUTLOOK|ONENOTE|MSACCESS|MSPUB)\.EXE'); do
-    tr '\0' '\n' 2>/dev/null < "/proc/$p/environ" | grep -q "^WINEPREFIX=$MS365_HOME/prefix" && return 0
-  done
-  return 1
-}
 prefix_running() { pgrep -f "^$GE/files/.*bin/wineserver" >/dev/null; }
 outlook_running() {
   local pid
-  for pid in $(pgrep -ix outlook.exe); do
+  for pid in $(pgrep -ix 'outlook\.exe'); do
     grep -zFqx -e "WINEPREFIX=$MS365_PREFIX" -e "WINEPREFIX=$MS365_PREFIX/pfx" \
       -e "WINEPREFIX=$MS365_PREFIX/pfx/" "/proc/$pid/environ" 2>/dev/null && return 0
   done
@@ -87,13 +80,36 @@ if [ "${1:-}" = kill ]; then
   for _ in $(seq 1 20); do prefix_running || exit 0; sleep 0.5; done
   pkill -KILL -f "^$GE/files/.*bin/wineserver" || true; sleep 1; exit 0
 fi
-# Helper commands can join an existing prefix with runinprefix.
-if [ "${1:-}" = exec ]; then
-  if prefix_running; then export PROTON_VERB="${PROTON_VERB:-runinprefix}"; fi
-elif [ "${1:-}" = run ]; then
-  if office_app_running; then export PROTON_VERB="${PROTON_VERB:-run}"
-  elif prefix_running; then "$R/ms365" kill
+# A second click can arrive while Proton is preparing the prefix, before
+# OUTLOOK.EXE exists. Coalesce only plain launches. Never drop file opens.
+if [[ $# == 2 && $1 == run && $2 == outlook && ! -v MS365_APP_ARGS ]]; then
+  mkdir -p "$MS365_HOME"
+  exec 8>>"$MS365_HOME/.outlook-start.lock"
+  flock -xn 8 || exit 0
+  if outlook_running; then
+    # Reuse the current window without repeating registry or DLL setup.
+    export PROTON_VERB="${PROTON_VERB:-run}"
+    set -- exec "$o/Office16/OUTLOOK.EXE" /recycle
+  else
+    launcher=$$
+    (
+      for _ in {1..120}; do
+        kill -0 "$launcher" 2>/dev/null || break
+        outlook_running && break
+        sleep 0.5
+      done
+      exit 0
+    ) </dev/null >/dev/null 2>&1 9<&- &
   fi
+  exec 8>&-
+fi
+
+# A live server may be starting an app or finishing background tasks. Join it
+# without waiting for server exit or terminating anything in the prefix.
+if [[ ${1:-} == exec ]] && prefix_running; then
+  export PROTON_VERB="${PROTON_VERB:-runinprefix}"
+elif [[ ${1:-} == run ]] && prefix_running; then
+  export PROTON_VERB="${PROTON_VERB:-run}"
 fi
 
 # Import local COM classes when available. Keep a distinct marker for base fixes alone.
@@ -133,6 +149,6 @@ if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_REDRAW:-1} == 1 && -
       if outlook_running; then exec "$R/ms365" redraw watch; fi
       sleep 0.5
     done
-  ) </dev/null >/dev/null 2>&1 &
+  ) </dev/null 2>/dev/null | grep -E '^Outlook exit status: 0x[0-9a-f]{8}\s*$' >&2 &
 fi
 source "$R/upstream/ms365.sh"
