@@ -15,6 +15,7 @@
 /tests/*
 !/tests/test_manage.py
 !/tests/outlook-redraw.c
+!/tests/outlook-chat.c
 !/tests/word-segmenter.cpp
 !/tools/
 /tools/*
@@ -24,6 +25,7 @@
 !/tools/word-segmenter.cpp
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c
+!/tools/outlook-chat.c
 !/tools/c2r-classes.py
 !/patches/
 /patches/*

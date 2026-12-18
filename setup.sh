@@ -9,6 +9,7 @@
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check a synthetic Outlook header inside the Wine prefix
+#   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
@@ -55,6 +56,25 @@ fetch() {
     rpm2cpio wine-core-*.rpm | cpio -idmu --quiet "*x86_64-windows/d2d1.dll"
     cp "$(find . -name d2d1.dll | head -1)" /out/d2d1.dll; rpm -qp --qf "%{VERSION}-%{RELEASE}\n" wine-core-*.rpm > /out/wine-dlls.version'
 }
+
+chat() (
+  local system32="$R/data/prefix/pfx/drive_c/windows/system32"
+  [[ -d "$system32" ]] || { echo "Install Office first" >&2; exit 1; }
+  [[ $(xdg-mime query default x-scheme-handler/msteams) == teams-app.desktop ]] ||
+    { echo "Install Teams Companion and register msteams links first" >&2; exit 1; }
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall)
+  local libs=(-lshell32 -ladvapi32)
+  "${compiler[@]}" -o "$R/tools/outlook-chat-test.exe" "$R/tests/outlook-chat.c" "${libs[@]}"
+  "$R/ms365" exec "$R/tools/outlook-chat-test.exe"
+  "${compiler[@]}" -o "$R/tools/ms365-chat.exe" "$R/tools/outlook-chat.c" "${libs[@]}"
+  local tmp
+  tmp=$(mktemp "$system32/ms365-chat.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  install -m755 "$R/tools/ms365-chat.exe" "$tmp"
+  mv -f "$tmp" "$system32/ms365-chat.exe"
+  "$R/ms365" exec "$system32/ms365-chat.exe" --register
+)
 
 redraw() (
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
@@ -199,4 +219,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,10p "$0";; esac
+case "${1:-}" in chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,10p "$0";; esac

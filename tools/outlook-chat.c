@@ -1,0 +1,127 @@
+/* Translate a single Outlook chat target to a Teams deep link.
+ * No contact lookup, browser history, clipboard or message body is needed. */
+#define UNICODE
+#include <windows.h>
+#include <shellapi.h>
+#include <stdio.h>
+#include <string.h>
+#include <wchar.h>
+
+#ifndef CHAT_SCHEME
+#define CHAT_SCHEME "msteams"
+#endif
+#define CHAT_PREFIX CHAT_SCHEME "://teams.microsoft.com/l/chat/0/0?users="
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static BOOL chat_link(const char *url, char output[1024])
+{
+    const char *prefixes[] = {"ms-sfb://chat?id=", "sip:", "im:", CHAT_PREFIX, NULL};
+    unsigned i;
+    for (i = 0; prefixes[i]; i++)
+        if (!_strnicmp(url, prefixes[i], strlen(prefixes[i]))) break;
+    if (!prefixes[i]) return FALSE;
+    url += strlen(prefixes[i]);
+    char address[264];
+    size_t n = 0;
+    while (*url) {
+        if (n == sizeof(address)-1) return FALSE;
+        unsigned char c = *url++;
+        if (c == '%') {
+            if (!url[0] || !url[1]) return FALSE;
+            int a = hexval(url[0]), b = hexval(url[1]);
+            if (a < 0 || b < 0) return FALSE;
+            c = (unsigned char)(a*16+b);
+            url += 2;
+        }
+        if (c < 33 || c > 126) return FALSE;
+        address[n++] = c;
+    }
+    address[n] = 0;
+    const char *user = !_strnicmp(address, "sip:", 4) ? address+4 : address;
+    const char *at = strchr(user, '@');
+    if (!at || at == user || at-user > 64 || !at[1] || !strchr(at+1, '.') ||
+        strlen(user)>254 || user[0]=='.' || at[-1]=='.' || strstr(user, "..")) return FALSE;
+    strcpy(output, CHAT_PREFIX);
+    char *dest = output + strlen(output);
+    const char *hex = "0123456789ABCDEF";
+    for (const char *p = user; *p; ++p) {
+        unsigned char c = *p;
+        if ((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') ||
+            c=='.' || c=='-' || (p<at && c=='_')) {
+            if (p>at && (c=='.' || c=='-') && (p==at+1 || !p[1] || p[-1]=='.' || p[1]=='.')) return FALSE;
+            *dest++ = c;
+        } else if (p==at || (p<at && (c=='+' || c=='\''))) {
+            *dest++ = '%'; *dest++ = hex[c>>4]; *dest++ = hex[c&15];
+        } else return FALSE;
+    }
+    *dest = 0;
+    return TRUE;
+}
+
+/* Only add missing per-user associations in the current Wine prefix. */
+static int register_chat(HKEY classes, HKEY user, BOOL remove)
+{
+    const char *names[] = {"ms-sfb", "sip", "im", "msteams", NULL};
+    for (unsigned i=0;names[i];++i) {
+        char path[128];
+        const char *name = names[i];
+        const char *cmd = !strcmp(name,"msteams")
+            ? "\"C:\\windows\\system32\\winebrowser.exe\" \"%1\""
+            : "\"C:\\windows\\system32\\ms365-chat.exe\" \"%1\"";
+        const char title[] = "URL:Teams Companion";
+        snprintf(path,sizeof path,"Software\\Classes\\%s",name);
+        if (remove) {
+            char command[256], subkey[160];
+            DWORD size=sizeof command;
+            snprintf(subkey,sizeof subkey,"%s\\shell\\open\\command",path);
+            if (RegGetValueA(user,subkey,NULL,RRF_RT_REG_SZ,NULL,command,&size)
+                || strcmp(command,cmd)) continue;
+            size=sizeof command;
+            if (RegGetValueA(user,path,NULL,RRF_RT_REG_SZ,NULL,command,&size)
+                || strcmp(command,title)) continue;
+            if (RegDeleteTreeA(user,path)) return 9;
+            printf("Removed chat protocol: %s\n",name);
+            continue;
+        }
+        HKEY key;
+        LSTATUS rc = RegOpenKeyExA(classes, name, 0, KEY_QUERY_VALUE, &key);
+        if (rc == ERROR_SUCCESS) {
+            RegCloseKey(key);
+            printf("Existing protocol preserved: %s\n",name);
+            continue;
+        }
+        if (rc != ERROR_FILE_NOT_FOUND) return 6;
+        DWORD disposition;
+        if (RegCreateKeyExA(user, path, 0, NULL, 0, KEY_WRITE, NULL, &key,
+                            &disposition) != ERROR_SUCCESS) return 7;
+        if (disposition != REG_CREATED_NEW_KEY) {RegCloseKey(key); continue;}
+        rc = RegSetValueExA(key,NULL,0,REG_SZ,(const BYTE *)title,sizeof title);
+        if (!rc) rc = RegSetValueExA(key,"URL Protocol",0,REG_SZ,(const BYTE *)"",1);
+        if (!rc) rc = RegSetKeyValueA(key,"shell\\open\\command",NULL,REG_SZ,cmd,strlen(cmd)+1);
+        RegCloseKey(key);
+        if (rc) { RegDeleteTreeA(user,path); return 8; }
+        printf("Registered chat protocol: %s\n",name);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && !strcmp(argv[1],"--register")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,FALSE);
+    if (argc == 2 && !strcmp(argv[1],"--unregister")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,TRUE);
+    char link[1024];
+    if (argc != 2 || !chat_link(argv[1], link)) return 2;
+    WCHAR exe[MAX_PATH], args[1024];
+    UINT len = GetSystemDirectoryW(exe, MAX_PATH);
+    if (!len || len + 17 >= MAX_PATH) return 3;
+    wcscat(exe, L"\\winebrowser.exe");
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, link, -1, args, 1024)) return 4;
+    return (INT_PTR)ShellExecuteW(NULL, L"open", exe, args, NULL, SW_SHOWNORMAL) > 32 ? 0 : 5;
+}

@@ -66,6 +66,24 @@ The launcher joins a running Wine server even while Office is still starting. It
 
 The repaint helper reports the Windows process exit code when it observes Outlook exit. For desktop launches, check `journalctl --user -b -g 'Outlook exit status:'`. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
 
+### Outlook contacts and Teams Companion
+
+With Teams Companion installed as the Linux handler for `msteams:`, run `./setup.sh chat`. This builds and tests a link handler and installs it only in the Office prefix. Existing protocol associations are preserved. Restart Outlook after saving your work if it has cached the old associations.
+
+The handler translates single-recipient `ms-sfb://chat?id=`, `sip:` and `im:` links into a [Teams chat link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams). It passes the selected address to Teams Companion via Wine's browser bridge. It rejects message parameters and recipient lists. Opening the link does not send a message. The `msteams:` protocol itself is forwarded to the Linux handler, including meeting links. This works when Outlook emits a link. Some native Office controls require a separate [Windows IM provider](https://learn.microsoft.com/en-us/office/client-developer/shared/integrating-im-applications-with-office).
+
+To remove the registrations, run `./ms365 exec "$PWD/data/prefix/pfx/drive_c/windows/system32/ms365-chat.exe" --unregister`. This only removes keys with the matching title and open command.
+
+For an alternative to waiting for the expanded profile card, enable the [classic contact dialog](https://robert365.com/article/732) on double-click. The small hover card remains available. Check the existing value first and preserve any previous preference. When the setting was previously absent, remove it with the last command to restore the default.
+
+```bash
+key='HKCU\Software\Microsoft\Office\16.0\Common\ContactCard'
+./ms365 exec reg query "$key" /v TurnOnLegacyGALDialog
+./ms365 exec reg add "$key" /v TurnOnLegacyGALDialog /t REG_DWORD /d 1 /f
+# Undo only
+./ms365 exec reg delete "$key" /v TurnOnLegacyGALDialog /f
+```
+
 ### Outlook rendering
 
 When black UI elements persist until the mouse moves over them, try `./ms365 redraw`. This asks visible Outlook windows to repaint without focusing them. A helper starts automatically with Outlook and combines bursts of focus, visibility, selection and window changes into one repaint after 180 ms of quiet. It exits with Outlook. It does not inspect messages or simulate input.
