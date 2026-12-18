@@ -72,7 +72,9 @@ With Teams Companion installed as the Linux handler for `msteams:`, run `./setup
 
 The handler translates single-recipient `ms-sfb://chat?id=`, `sip:` and `im:` links into a [Teams chat link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams). It passes the selected address to Teams Companion via Wine's browser bridge. It rejects message parameters and recipient lists. Opening the link does not send a message. The `msteams:` protocol itself is forwarded to the Linux handler, including meeting links. This works when Outlook emits a link. Some native Office controls require a separate [Windows IM provider](https://learn.microsoft.com/en-us/office/client-developer/shared/integrating-im-applications-with-office).
 
-To remove the registrations, run `./ms365 exec "$PWD/data/prefix/pfx/drive_c/windows/system32/ms365-chat.exe" --unregister`. This only removes keys with the matching title and open command.
+The same setup enables a small helper for Outlook's compact NetUI contact card. When the German or English Chat control is disabled, a purple **T** button appears in that position. If the helper cannot identify the control it places **Teams Chat** beside the card. Only a click reads the visible detail fields to find a single address. Missing or ambiguous addresses leave the chat closed. The helper does not save the fields, read mail or use the clipboard. It exits with Outlook. Disable it for one launch with `MS365_OUTLOOK_CHAT=0 ./ms365 run outlook`.
+
+To disable the helper for subsequent launches, remove `data/prefix/.ms365-chat`. To remove the registrations, run `./ms365 exec "$PWD/data/prefix/pfx/drive_c/windows/system32/ms365-chat.exe" --unregister`. This only removes keys with the matching title and open command.
 
 For an alternative to waiting for the expanded profile card, enable the [classic contact dialog](https://robert365.com/article/732) on double-click. The small hover card remains available. Check the existing value first and preserve any previous preference. When the setting was previously absent, remove it with the last command to restore the default.
 

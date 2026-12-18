@@ -142,6 +142,17 @@ if [[ ${1:-} == test-text || ( ${1:-} == run && ${2:-} == onenote && -f $R/shims
   fi
 fi
 
+# Only installed by the optional Teams Companion setup. The helper exits with Outlook.
+chat="$MS365_PREFIX/pfx/drive_c/windows/system32/ms365-chat.exe"
+if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_CHAT:-1} == 1 && -f $chat && -f $MS365_PREFIX/.ms365-chat ]]; then
+  (
+    for _ in {1..60}; do
+      if outlook_running; then exec "$R/ms365" exec "$chat" --watch; fi
+      sleep 0.5
+    done
+  ) </dev/null >/dev/null 2>&1 &
+fi
+
 # Wait until Proton has started Outlook before attaching the repaint helper.
 if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_REDRAW:-1} == 1 && -f $redraw ]]; then
   (

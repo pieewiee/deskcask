@@ -26,6 +26,7 @@
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c
 !/tools/outlook-chat.c
+!/tools/outlook-card.h
 !/tools/c2r-classes.py
 !/patches/
 /patches/*

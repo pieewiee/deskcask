@@ -1,8 +1,10 @@
 /* Translate a single Outlook chat target to a Teams deep link.
  * No contact lookup, browser history, clipboard or message body is needed. */
+#define COBJMACROS
 #define UNICODE
 #include <windows.h>
 #include <shellapi.h>
+#include <oleacc.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -112,16 +114,24 @@ static int register_chat(HKEY classes, HKEY user, BOOL remove)
     return 0;
 }
 
+#include "outlook-card.h"
+
+static BOOL open_chat(const char *link)
+{
+    WCHAR exe[MAX_PATH], args[1024];
+    UINT len = GetSystemDirectoryW(exe, MAX_PATH);
+    if (!len || len + 17 >= MAX_PATH) return FALSE;
+    wcscat(exe, L"\\winebrowser.exe");
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, link, -1, args, 1024)) return FALSE;
+    return (INT_PTR)ShellExecuteW(NULL, L"open", exe, args, NULL, SW_SHOWNORMAL) > 32;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1],"--register")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,FALSE);
     if (argc == 2 && !strcmp(argv[1],"--unregister")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,TRUE);
+    if (argc == 2 && !strcmp(argv[1],"--watch")) return watch_cards();
     char link[1024];
     if (argc != 2 || !chat_link(argv[1], link)) return 2;
-    WCHAR exe[MAX_PATH], args[1024];
-    UINT len = GetSystemDirectoryW(exe, MAX_PATH);
-    if (!len || len + 17 >= MAX_PATH) return 3;
-    wcscat(exe, L"\\winebrowser.exe");
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, link, -1, args, 1024)) return 4;
-    return (INT_PTR)ShellExecuteW(NULL, L"open", exe, args, NULL, SW_SHOWNORMAL) > 32 ? 0 : 5;
+    return open_chat(link) ? 0 : 5;
 }

@@ -64,16 +64,17 @@ chat() (
     { echo "Install Teams Companion and register msteams links first" >&2; exit 1; }
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
   local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall)
-  local libs=(-lshell32 -ladvapi32)
+  local libs=(-lshell32 -ladvapi32 -luser32 -lgdi32 -loleacc -loleaut32 -lole32 -luuid)
   "${compiler[@]}" -o "$R/tools/outlook-chat-test.exe" "$R/tests/outlook-chat.c" "${libs[@]}"
   "$R/ms365" exec "$R/tools/outlook-chat-test.exe"
-  "${compiler[@]}" -o "$R/tools/ms365-chat.exe" "$R/tools/outlook-chat.c" "${libs[@]}"
+  "${compiler[@]}" -Wl,--subsystem,windows -o "$R/tools/ms365-chat.exe" "$R/tools/outlook-chat.c" "${libs[@]}"
   local tmp
   tmp=$(mktemp "$system32/ms365-chat.XXXXXX")
   trap 'rm -f -- "$tmp"' EXIT
   install -m755 "$R/tools/ms365-chat.exe" "$tmp"
   mv -f "$tmp" "$system32/ms365-chat.exe"
   "$R/ms365" exec "$system32/ms365-chat.exe" --register
+  touch "$R/data/prefix/.ms365-chat"
 )
 
 redraw() (
@@ -219,4 +220,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,10p "$0";; esac
+case "${1:-}" in chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,13p "$0";; esac

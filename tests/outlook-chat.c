@@ -34,6 +34,65 @@ done:
     if (!result) puts("test: chat registration, preservation and removal passed");
     return result;
 }
+static HWND fake_window(HWND parent, const WCHAR *name, const WCHAR *value, int x, int y, int w, int h)
+{
+    WNDCLASSW cls={.lpfnWndProc=DefWindowProcW,.hInstance=GetModuleHandleW(NULL),.lpszClassName=name};
+    RegisterClassW(&cls);
+    HWND window=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,name,value,
+       parent?WS_CHILD|WS_VISIBLE:WS_POPUP,x,y,w,h,parent,NULL,cls.hInstance,NULL);
+    if (!parent) ShowWindow(window,SW_SHOWNOACTIVATE);
+    return window;
+}
+
+static HWND fake_field(HWND parent,int y,const WCHAR *text)
+{
+    HWND sink=fake_window(parent,L"NetUICtrlNotifySink",L"",48,y,269,17);
+    return fake_window(sink,L"RICHEDIT60W",text,0,0,269,17);
+}
+
+static int launch_count;
+static BOOL fake_launch(const char *link)
+{
+    launch_count++;
+    return !strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid");
+}
+
+static int card_test(void)
+{
+    HWND card=fake_window(NULL,L"Net UI Tool Window Layered",L"",-9000,-9000,356,517);
+    HWND ui=fake_window(card,L"NetUIHWND",L"",0,0,356,517);
+    DWORD pid=GetCurrentProcessId();
+    Card c;
+    char link[1024];
+    if (!ui || compact_card(card,pid,&c)) return 10;
+    fake_field(ui,50,L"Example");
+    fake_field(ui,181,L"Information");
+    if (compact_card(card,pid+1,&c) || !compact_card(card,pid,&c) || card_recipient(&c,link)) return 11;
+    fake_field(ui,204,L"alice+test@example.invalid");
+    HWND extra=fake_field(ui,227,L"sip:alice+test@example.invalid");
+    if (!compact_card(card,pid,&c) || !card_recipient(&c,link) ||
+        strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid")) return 12;
+    HWND action=fake_window(card,L"TestAction",L"Teams Chat",169,99,24,24);
+    current=card;
+    outlook_pid=pid;
+    launch_chat=fake_launch;
+    action_proc(action,WM_LBUTTONUP,0,MAKELPARAM(12,12));
+    if (launch_count) return 15;
+    action_proc(action,WM_LBUTTONDOWN,0,MAKELPARAM(12,12));
+    action_proc(action,WM_LBUTTONUP,0,MAKELPARAM(12,12));
+    if (launch_count!=1 || failed) return 16;
+    SetWindowTextW(extra,L"bob@example.invalid");
+    action_proc(action,WM_LBUTTONDOWN,0,MAKELPARAM(12,12));
+    action_proc(action,WM_LBUTTONUP,0,MAKELPARAM(12,12));
+    if (launch_count!=1 || !failed) return 17;
+    if (card_recipient(&c,link)) return 13;
+    ShowWindow(card,SW_HIDE);
+    if (compact_card(card,pid,&c)) return 14;
+    DestroyWindow(card);
+    puts("test: compact card detection, click handling and recipient selection passed");
+    return 0;
+}
+
 int main(void)
 {
     char link[1024];
@@ -48,5 +107,6 @@ int main(void)
         if (!chat_link(inputs[i],link) || strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid")) return 1;
     for (unsigned i=0; reject[i]; ++i) if (chat_link(reject[i],link)) return 2;
     puts("test: chat link normalization and rejection passed");
-    return registry_test();
+    int status=card_test();
+    return status ? status : registry_test();
 }
