@@ -75,6 +75,18 @@ static Action actions[ACTIONS];
 
 /* Ask NetUI once when a card appears. Use a disabled chat or call control
  * if present. Otherwise place Call beyond the last visible action. */
+static void assign_slot(RECT pos, const WCHAR *label)
+{
+    if (wcsstr(label,L"chat") || wcsstr(label,L"sofortnachricht"))
+        actions[CHAT].slot=pos;
+    else if (!wcsstr(label,L"video") && (wcsstr(label,L"anruf") || wcsstr(label,L"call") ||
+             wcsstr(label,L"telefon") || wcsstr(label,L"phone"))) {
+        /* Outlook also uses a small 16px phone icon in the action row. */
+        if (pos.right-pos.left==16) InflateRect(&pos,4,4);
+        actions[CALL].slot=pos;
+    }
+}
+
 static void action_slots(const Card *c)
 {
     HWND ui=FindWindowExW(c->card,NULL,L"NetUIHWND",NULL);
@@ -99,7 +111,7 @@ static void action_slots(const Card *c)
             y>=c->rect.top && y+h<=c->rect.bottom) {
             RECT *pos=&visible[used++];
             SetRect(pos,x-c->rect.left,y-c->rect.top,x-c->rect.left+w,y-c->rect.top+h);
-            if (w>=20 && w<=64 && h==w &&
+            if (w>=16 && w<=64 && h==w &&
                 SUCCEEDED(IAccessible_get_accRole(node,id,&role)) && role.vt==VT_I4 &&
                 (role.lVal==ROLE_SYSTEM_PUSHBUTTON || role.lVal==ROLE_SYSTEM_BUTTONDROPDOWN) &&
                 SUCCEEDED(IAccessible_get_accState(node,id,&state)) && state.vt==VT_I4 &&
@@ -108,10 +120,7 @@ static void action_slots(const Card *c)
                 BSTR label=NULL;
                 if (SUCCEEDED(IAccessible_get_accName(node,id,&label)) && label) {
                     CharLowerBuffW(label,SysStringLen(label));
-                    if (wcsstr(label,L"chat") || wcsstr(label,L"sofortnachricht"))
-                        actions[CHAT].slot=*pos;
-                    else if (!wcsstr(label,L"video") && (wcsstr(label,L"anruf") || wcsstr(label,L"call")))
-                        actions[CALL].slot=*pos;
+                    assign_slot(*pos,label);
                 }
                 SysFreeString(label);
             }

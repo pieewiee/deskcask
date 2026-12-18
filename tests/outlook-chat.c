@@ -71,6 +71,11 @@ static int card_test(void)
     DeleteObject(image);
     DeleteDC(dc);
     if (!drawn) return 21;
+    RECT phone={101,99,117,115}, expected={97,95,121,119};
+    assign_slot(phone,L"videoanruf");
+    if (!IsRectEmpty(&actions[CALL].slot)) return 22;
+    assign_slot(phone,L"telefon");
+    if (!EqualRect(&actions[CALL].slot,&expected)) return 23;
     HWND card=fake_window(NULL,L"Net UI Tool Window Layered",L"",-9000,-9000,356,517);
     HWND ui=fake_window(card,L"NetUIHWND",L"",0,0,356,517);
     DWORD pid=GetCurrentProcessId();
