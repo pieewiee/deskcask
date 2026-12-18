@@ -7,6 +7,8 @@
 #   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
+#   ./setup.sh redraw    Rebuild the Outlook repaint helper
+#   ./setup.sh test-redraw  Check a synthetic Outlook header inside the Wine prefix
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
@@ -56,7 +58,13 @@ fetch() {
 
 redraw() (
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
-  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.c" -luser32
+  local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall)
+  if [[ ${1:-} == test ]]; then
+    "${compiler[@]}" -o "$R/tools/outlook-redraw-test.exe" "$R/tests/outlook-redraw.c" -luser32 -lgdi32
+    "$R/ms365" exec "$R/tools/outlook-redraw-test.exe"
+    exit
+  fi
+  "${compiler[@]}" -o "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.c" -luser32 -lgdi32
   mv -f "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.exe"
 )
 
@@ -191,4 +199,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in onenote) onenote;; text) build_text;; redraw) redraw;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,10p "$0";; esac
+case "${1:-}" in onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,10p "$0";; esac

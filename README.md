@@ -64,7 +64,9 @@ The integration test refreshes the registration, activates the class through Win
 
 When black UI elements persist until the mouse moves over them, try `./ms365 redraw`. This asks visible Outlook windows to repaint without focusing them. A helper starts automatically with Outlook and combines bursts of focus, visibility, selection and window changes into one repaint after 180 ms of quiet. It exits with Outlook. It does not inspect messages or simulate input.
 
-To test without the workaround, exit Outlook completely and start it with `MS365_OUTLOOK_REDRAW=0 ./ms365 run outlook`. Rebuild just the helper with `./setup.sh redraw`. The workaround may miss rendering issues that produce no matching window event.
+The area below the Focused and Other tabs can turn black without a window event. Every 750 ms the helper checks up to 15 color points in the visible message list header. If all are pure black it requests a repaint of that control. After two consecutive repair attempts it pauses the check for 15 seconds. It saves no pixels. Different layouts and artifacts elsewhere may still need a manual repaint.
+
+Run `./ms365 redraw check` to check the header once and report how many repaint requests were issued. Rebuild the helper with `./setup.sh redraw` and run the synthetic Wine test with `./setup.sh test-redraw`. To test without the workaround, exit Outlook completely and start it with `MS365_OUTLOOK_REDRAW=0 ./ms365 run outlook`.
 
 ### Local Office registrations
 

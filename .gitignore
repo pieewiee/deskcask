@@ -14,6 +14,7 @@
 !/tests/
 /tests/*
 !/tests/test_manage.py
+!/tests/outlook-redraw.c
 !/tests/word-segmenter.cpp
 !/tools/
 /tools/*
