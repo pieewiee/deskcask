@@ -44,7 +44,7 @@ static BOOL compact_card(HWND w, DWORD pid, Card *c)
 }
 
 /* No guessing when several distinct addresses are visible. */
-static BOOL card_recipient(const Card *c, char link[1024])
+static BOOL card_recipient(const Card *c, BOOL call, char link[1024])
 {
     link[0]=0;
     for (unsigned i=0; i<c->details; ++i) {
@@ -58,24 +58,33 @@ static BOOL card_recipient(const Card *c, char link[1024])
         char input[300]="sip:", next[1024];
         if (!WideCharToMultiByte(CP_UTF8,0,value,-1,input+4,sizeof(input)-4,NULL,NULL) ||
             !strchr(input,'@')) continue;
-        if (strchr(input,'%') || !chat_link(input,next)) return FALSE;
+        if (strchr(input,'%') || !teams_link(input,call,next)) return FALSE;
         if (*link && _stricmp(link,next)) return FALSE;
         strcpy(link,next);
     }
     return *link!=0;
 }
 
-/* Ask NetUI once when a card appears. Use the exact position of a disabled
- * chat control only. Leave enabled Office actions and other controls alone. */
-static BOOL chat_slot(const Card *c, RECT *slot)
+typedef struct {
+    HWND window;
+    RECT slot;
+    BOOL in_row, pressed, failed;
+} Action;
+enum { CHAT, CALL, ACTIONS };
+static Action actions[ACTIONS];
+
+/* Ask NetUI once when a card appears. Use a disabled chat or call control
+ * if present. Otherwise place Call beyond the last visible action. */
+static void action_slots(const Card *c)
 {
     HWND ui=FindWindowExW(c->card,NULL,L"NetUIHWND",NULL);
     IAccessible *root=NULL;
     if (!ui || FAILED(AccessibleObjectFromWindow(ui,OBJID_CLIENT,&IID_IAccessible,(void **)&root))
-        || !root) return FALSE;
+        || !root) return;
     VARIANT children[32]={0};
     LONG count=0;
-    BOOL found=FALSE;
+    RECT visible[32];
+    int used=0;
     AccessibleChildren(root,0,ARRAYSIZE(children),children,&count);
     for (LONG i=0;i<count;++i) {
         IAccessible *item=NULL;
@@ -84,23 +93,28 @@ static BOOL chat_slot(const Card *c, RECT *slot)
             IDispatch_QueryInterface(children[i].pdispVal,&IID_IAccessible,(void **)&item);
         else if (children[i].vt==VT_I4) id=children[i];
         IAccessible *node=item?item:root;
-        if (!found && SUCCEEDED(IAccessible_get_accRole(node,id,&role)) && role.vt==VT_I4 &&
-            role.lVal==ROLE_SYSTEM_PUSHBUTTON && SUCCEEDED(IAccessible_get_accState(node,id,&state)) &&
-            state.vt==VT_I4 && (state.lVal&STATE_SYSTEM_UNAVAILABLE) &&
-            !(state.lVal&(STATE_SYSTEM_INVISIBLE|STATE_SYSTEM_OFFSCREEN))) {
-            LONG x,y,w,h;
-            BSTR label=NULL;
-            if (SUCCEEDED(IAccessible_accLocation(node,&x,&y,&w,&h,id)) &&
-                w>=20 && w<=64 && h==w && x>=c->rect.left && x+w<=c->rect.right &&
-                y>=c->rect.top && y+h<=c->rect.bottom &&
-                SUCCEEDED(IAccessible_get_accName(node,id,&label)) && label) {
-                CharLowerBuffW(label,SysStringLen(label));
-                if (wcsstr(label,L"chat") || wcsstr(label,L"sofortnachricht")) {
-                    SetRect(slot,x-c->rect.left,y-c->rect.top,x-c->rect.left+w,y-c->rect.top+h);
-                    found=TRUE;
+        LONG x,y,w,h;
+        if (SUCCEEDED(IAccessible_accLocation(node,&x,&y,&w,&h,id)) &&
+            w>0 && h>0 && x>=c->rect.left && x+w<=c->rect.right &&
+            y>=c->rect.top && y+h<=c->rect.bottom) {
+            RECT *pos=&visible[used++];
+            SetRect(pos,x-c->rect.left,y-c->rect.top,x-c->rect.left+w,y-c->rect.top+h);
+            if (w>=20 && w<=64 && h==w &&
+                SUCCEEDED(IAccessible_get_accRole(node,id,&role)) && role.vt==VT_I4 &&
+                (role.lVal==ROLE_SYSTEM_PUSHBUTTON || role.lVal==ROLE_SYSTEM_BUTTONDROPDOWN) &&
+                SUCCEEDED(IAccessible_get_accState(node,id,&state)) && state.vt==VT_I4 &&
+                (state.lVal&STATE_SYSTEM_UNAVAILABLE) &&
+                !(state.lVal&(STATE_SYSTEM_INVISIBLE|STATE_SYSTEM_OFFSCREEN))) {
+                BSTR label=NULL;
+                if (SUCCEEDED(IAccessible_get_accName(node,id,&label)) && label) {
+                    CharLowerBuffW(label,SysStringLen(label));
+                    if (wcsstr(label,L"chat") || wcsstr(label,L"sofortnachricht"))
+                        actions[CHAT].slot=*pos;
+                    else if (!wcsstr(label,L"video") && (wcsstr(label,L"anruf") || wcsstr(label,L"call")))
+                        actions[CALL].slot=*pos;
                 }
+                SysFreeString(label);
             }
-            SysFreeString(label);
         }
         VariantClear(&role);
         VariantClear(&state);
@@ -108,29 +122,54 @@ static BOOL chat_slot(const Card *c, RECT *slot)
         VariantClear(&children[i]);
     }
     IAccessible_Release(root);
-    return found;
+    RECT chat=actions[CHAT].slot;
+    if (!IsRectEmpty(&chat) && IsRectEmpty(&actions[CALL].slot)) {
+        int end=chat.right;
+        for (int i=0;i<used;i++)
+            if (visible[i].top<chat.bottom && visible[i].bottom>chat.top)
+                end=max(end,visible[i].right);
+        int width=chat.right-chat.left;
+        if (end+width+12<=c->rect.right-c->rect.left)
+            SetRect(&actions[CALL].slot,end+4,chat.top,end+4+width,chat.bottom);
+    }
+    for (int i=0;i<ACTIONS;i++) actions[i].in_row=!IsRectEmpty(&actions[i].slot);
 }
 
 static DWORD outlook_pid;
-static RECT slot;
-static BOOL in_row;
-static HWND current,button;
-static BOOL pressed, failed;
-static BOOL open_chat(const char *link);
-static BOOL (*launch_chat)(const char *)=open_chat;
+static HWND current;
+static BOOL open_teams(const char *link);
+static BOOL (*launch_teams)(const char *)=open_teams;
+
+/* The default Wine GUI font lacks the telephone glyph. */
+static void draw_handset(HDC dc, RECT r)
+{
+    POINT shape[]={{5,4},{9,4},{10,9},{8,11},{10,14},{13,16},{15,14},
+                   {20,15},{20,19},{19,20},{16,20},{12,19},{8,16},{5,12},{4,8},{4,5}};
+    for (unsigned i=0;i<ARRAYSIZE(shape);i++) {
+        shape[i].x=MulDiv(shape[i].x,r.right,24);
+        shape[i].y=MulDiv(shape[i].y,r.bottom,24);
+    }
+    HGDIOBJ pen=SelectObject(dc,GetStockObject(NULL_PEN));
+    HGDIOBJ brush=SelectObject(dc,GetStockObject(WHITE_BRUSH));
+    Polygon(dc,shape,ARRAYSIZE(shape));
+    SelectObject(dc,brush);
+    SelectObject(dc,pen);
+}
 
 static LRESULT CALLBACK action_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
+    BOOL call=w==actions[CALL].window;
+    Action *action=&actions[call?CALL:CHAT];
     switch (msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
     case WM_LBUTTONDOWN:
-        pressed=TRUE;
+        action->pressed=TRUE;
         SetCapture(w);
         InvalidateRect(w,NULL,FALSE);
         return 0;
     case WM_LBUTTONUP: {
-        BOOL clicked=pressed;
-        pressed=FALSE;
+        BOOL clicked=action->pressed;
+        action->pressed=FALSE;
         if (GetCapture()==w) ReleaseCapture();
         RECT r;
         GetClientRect(w,&r);
@@ -138,13 +177,13 @@ static LRESULT CALLBACK action_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         Card c;
         if (clicked && PtInRect(&r,point) && compact_card(current,outlook_pid,&c)) {
             char link[1024];
-            failed=!card_recipient(&c,link) || !IsWindowVisible(current) || !launch_chat(link);
+            action->failed=!card_recipient(&c,call,link) || !IsWindowVisible(current) || !launch_teams(link);
         }
         InvalidateRect(w,NULL,FALSE);
         return 0;
     }
     case WM_CAPTURECHANGED:
-        pressed=FALSE;
+        action->pressed=FALSE;
         InvalidateRect(w,NULL,FALSE);
         return 0;
     case WM_PAINT: {
@@ -152,18 +191,54 @@ static LRESULT CALLBACK action_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         HDC dc=BeginPaint(w,&ps);
         RECT r;
         GetClientRect(w,&r);
-        SetDCBrushColor(dc,pressed?RGB(64,68,143):RGB(82,88,176));
+        SetDCBrushColor(dc,action->pressed?RGB(64,68,143):RGB(82,88,176));
         FillRect(dc,&r,GetStockObject(DC_BRUSH));
         SetBkMode(dc,TRANSPARENT);
         SetTextColor(dc,RGB(255,255,255));
         SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
-        const WCHAR *text=in_row?(failed?L"!":L"T"):(failed?L"Chat unavailable":L"Teams Chat");
-        DrawTextW(dc,text,-1,&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+        if (action->in_row && call && !action->failed) draw_handset(dc,r);
+        else {
+            const WCHAR *text=action->in_row?L"T":(call?L"Teams Call":L"Teams Chat");
+            if (action->failed) text=action->in_row?L"!":L"Unavailable";
+            DrawTextW(dc,text,-1,&r,DT_SINGLELINE|DT_CENTER|DT_VCENTER);
+        }
         EndPaint(w,&ps);
         return 0;
     }
     }
     return DefWindowProcW(w,msg,wp,lp);
+}
+
+static void position_action(HWND w, Card c, int id)
+{
+    Action *action=&actions[id];
+    if (!action->window) {
+        action->window=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"MS365TeamsAction",
+            id==CALL?L"Teams Call":L"Teams Chat",WS_POPUP,0,0,0,0,w,NULL,GetModuleHandleW(NULL),NULL);
+        if (!action->window) return;
+    }
+    HWND button=action->window;
+    MONITORINFO m={.cbSize=sizeof m};
+    if (!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&m)) return;
+    /* A separate edge button is the fallback for other NetUI versions. */
+    int width=116, height=32, x=c.rect.right, y=c.rect.top+(c.rect.right-c.rect.left)/3;
+    if (action->in_row) {
+        RECT slot=action->slot;
+        x=c.rect.left+slot.left;
+        y=c.rect.top+slot.top;
+        width=slot.right-slot.left;
+        height=slot.bottom-slot.top;
+    } else {
+        if (x+width>m.rcWork.right) x=c.rect.left-width;
+        if (id==CALL) y+=height+2;
+    }
+    if (x<m.rcWork.left || y<m.rcWork.top || y+height>m.rcWork.bottom) {
+        ShowWindow(button,SW_HIDE);
+        return;
+    }
+    RECT old;
+    if (!IsWindowVisible(button) || !GetWindowRect(button,&old) || old.left!=x || old.top!=y)
+        SetWindowPos(button,HWND_TOP,x,y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 }
 
 static void track_card(void)
@@ -176,37 +251,16 @@ static void track_card(void)
         while ((w=FindWindowExW(NULL,w,L"Net UI Tool Window Layered",NULL)))
             if (compact_card(w,outlook_pid,&c)) break;
     }
-    if (w!=current || (button && !IsWindow(button))) {
-        if (button && IsWindow(button)) DestroyWindow(button);
+    if (w!=current) {
+        for (int i=0;i<ACTIONS;i++) {
+            if (actions[i].window && IsWindow(actions[i].window)) DestroyWindow(actions[i].window);
+            actions[i]=(Action){0};
+        }
         current=w;
-        button=NULL;
-        failed=pressed=FALSE;
+        if (w) action_slots(&c);
     }
-    if (!w) return;
-    if (!button) {
-        in_row=chat_slot(&c,&slot);
-        if (!IsWindowVisible(w)) return;
-        button=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"MS365TeamsAction",L"Teams Chat",
-            WS_POPUP,0,0,0,0,w,NULL,GetModuleHandleW(NULL),NULL);
-        if (!button) return;
-    }
-    MONITORINFO m={.cbSize=sizeof m};
-    if (!GetMonitorInfoW(MonitorFromWindow(w,MONITOR_DEFAULTTONEAREST),&m)) return;
-    /* A separate edge button is the fallback for other NetUI versions. */
-    int width=116, height=32, x=c.rect.right, y=c.rect.top+(c.rect.right-c.rect.left)/3;
-    if (in_row) {
-        x=c.rect.left+slot.left;
-        y=c.rect.top+slot.top;
-        width=slot.right-slot.left;
-        height=slot.bottom-slot.top;
-    } else if (x+width>m.rcWork.right) x=c.rect.left-width;
-    if (x<m.rcWork.left || y<m.rcWork.top || y+height>m.rcWork.bottom) {
-        ShowWindow(button,SW_HIDE);
-        return;
-    }
-    RECT old;
-    if (!IsWindowVisible(button) || !GetWindowRect(button,&old) || old.left!=x || old.top!=y)
-        SetWindowPos(button,HWND_TOP,x,y,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    if (!w || !IsWindowVisible(w)) return;
+    for (int i=0;i<ACTIONS;i++) position_action(w,c,i);
 }
 
 static int watch_cards(void)

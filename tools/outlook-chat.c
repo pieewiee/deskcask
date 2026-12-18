@@ -12,6 +12,7 @@
 #ifndef CHAT_SCHEME
 #define CHAT_SCHEME "msteams"
 #endif
+#define CALL_PREFIX CHAT_SCHEME "://teams.microsoft.com/l/call/0/0?users="
 #define CHAT_PREFIX CHAT_SCHEME "://teams.microsoft.com/l/chat/0/0?users="
 
 static int hexval(char c)
@@ -22,9 +23,11 @@ static int hexval(char c)
     return -1;
 }
 
-static BOOL chat_link(const char *url, char output[1024])
+static BOOL teams_link(const char *url, BOOL call, char output[1024])
 {
-    const char *prefixes[] = {"ms-sfb://chat?id=", "sip:", "im:", CHAT_PREFIX, NULL};
+    const char *chat_prefixes[] = {"ms-sfb://chat?id=", "sip:", "im:", CHAT_PREFIX, NULL};
+    const char *call_prefixes[] = {"ms-sfb://call?id=", CALL_PREFIX, "sip:", NULL};
+    const char **prefixes = call ? call_prefixes : chat_prefixes;
     unsigned i;
     for (i = 0; prefixes[i]; i++)
         if (!_strnicmp(url, prefixes[i], strlen(prefixes[i]))) break;
@@ -50,7 +53,7 @@ static BOOL chat_link(const char *url, char output[1024])
     const char *at = strchr(user, '@');
     if (!at || at == user || at-user > 64 || !at[1] || !strchr(at+1, '.') ||
         strlen(user)>254 || user[0]=='.' || at[-1]=='.' || strstr(user, "..")) return FALSE;
-    strcpy(output, CHAT_PREFIX);
+    strcpy(output, call ? CALL_PREFIX : CHAT_PREFIX);
     char *dest = output + strlen(output);
     const char *hex = "0123456789ABCDEF";
     for (const char *p = user; *p; ++p) {
@@ -116,7 +119,7 @@ static int register_chat(HKEY classes, HKEY user, BOOL remove)
 
 #include "outlook-card.h"
 
-static BOOL open_chat(const char *link)
+static BOOL open_teams(const char *link)
 {
     WCHAR exe[MAX_PATH], args[1024];
     UINT len = GetSystemDirectoryW(exe, MAX_PATH);
@@ -132,6 +135,9 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1],"--unregister")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,TRUE);
     if (argc == 2 && !strcmp(argv[1],"--watch")) return watch_cards();
     char link[1024];
-    if (argc != 2 || !chat_link(argv[1], link)) return 2;
-    return open_chat(link) ? 0 : 5;
+    if (argc != 2) return 2;
+    BOOL call=!_strnicmp(argv[1],"ms-sfb://call?",14) ||
+              !_strnicmp(argv[1],CALL_PREFIX,strlen(CALL_PREFIX));
+    if (!teams_link(argv[1],call,link)) return 2;
+    return open_teams(link) ? 0 : 5;
 }

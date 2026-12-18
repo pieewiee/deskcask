@@ -54,11 +54,23 @@ static int launch_count;
 static BOOL fake_launch(const char *link)
 {
     launch_count++;
-    return !strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid");
+    return !strcmp(link,launch_count==1 ? CHAT_PREFIX "alice%2Btest%40example.invalid" :
+                                        CALL_PREFIX "alice%2Btest%40example.invalid");
 }
 
 static int card_test(void)
 {
+    HDC dc=CreateCompatibleDC(NULL);
+    HBITMAP image=CreateBitmap(24,24,1,1,NULL);
+    HGDIOBJ old=SelectObject(dc,image);
+    PatBlt(dc,0,0,24,24,BLACKNESS);
+    draw_handset(dc,(RECT){0,0,24,24});
+    BOOL drawn=GetPixel(dc,7,7)==RGB(255,255,255) && GetPixel(dc,17,17)==RGB(255,255,255)
+             && GetPixel(dc,18,6)==RGB(0,0,0);
+    SelectObject(dc,old);
+    DeleteObject(image);
+    DeleteDC(dc);
+    if (!drawn) return 21;
     HWND card=fake_window(NULL,L"Net UI Tool Window Layered",L"",-9000,-9000,356,517);
     HWND ui=fake_window(card,L"NetUIHWND",L"",0,0,356,517);
     DWORD pid=GetCurrentProcessId();
@@ -67,25 +79,33 @@ static int card_test(void)
     if (!ui || compact_card(card,pid,&c)) return 10;
     fake_field(ui,50,L"Example");
     fake_field(ui,181,L"Information");
-    if (compact_card(card,pid+1,&c) || !compact_card(card,pid,&c) || card_recipient(&c,link)) return 11;
+    if (compact_card(card,pid+1,&c) || !compact_card(card,pid,&c) || card_recipient(&c,FALSE,link)) return 11;
     fake_field(ui,204,L"alice+test@example.invalid");
     HWND extra=fake_field(ui,227,L"sip:alice+test@example.invalid");
-    if (!compact_card(card,pid,&c) || !card_recipient(&c,link) ||
+    if (!compact_card(card,pid,&c) || !card_recipient(&c,FALSE,link) ||
         strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid")) return 12;
     HWND action=fake_window(card,L"TestAction",L"Teams Chat",169,99,24,24);
     current=card;
     outlook_pid=pid;
-    launch_chat=fake_launch;
+    launch_teams=fake_launch;
     action_proc(action,WM_LBUTTONUP,0,MAKELPARAM(12,12));
     if (launch_count) return 15;
     action_proc(action,WM_LBUTTONDOWN,0,MAKELPARAM(12,12));
     action_proc(action,WM_LBUTTONUP,0,MAKELPARAM(12,12));
-    if (launch_count!=1 || failed) return 16;
+    if (launch_count!=1 || actions[CHAT].failed) return 16;
+    HWND call=fake_window(card,L"TestAction",L"Teams Call",225,99,24,24);
+    actions[CALL].window=call;
+    action_proc(call,WM_LBUTTONDOWN,0,MAKELPARAM(12,12));
+    action_proc(call,WM_LBUTTONUP,0,MAKELPARAM(12,12));
+    if (launch_count!=2 || actions[CALL].failed) return 18;
     SetWindowTextW(extra,L"bob@example.invalid");
+    action_proc(call,WM_LBUTTONDOWN,0,MAKELPARAM(12,12));
+    action_proc(call,WM_LBUTTONUP,0,MAKELPARAM(12,12));
+    if (launch_count!=2 || !actions[CALL].failed) return 19;
     action_proc(action,WM_LBUTTONDOWN,0,MAKELPARAM(12,12));
     action_proc(action,WM_LBUTTONUP,0,MAKELPARAM(12,12));
-    if (launch_count!=1 || !failed) return 17;
-    if (card_recipient(&c,link)) return 13;
+    if (launch_count!=2 || !actions[CHAT].failed) return 17;
+    if (card_recipient(&c,FALSE,link)) return 13;
     ShowWindow(card,SW_HIDE);
     if (compact_card(card,pid,&c)) return 14;
     DestroyWindow(card);
@@ -104,9 +124,14 @@ int main(void)
         "im:user@@example.org", "sip:foo@bar.", "sip:x@y..com", "sip:user%0a@example.org", "im:%",
         "ms-sfb://chat?id=a@example.org&users=b@example.org","https://example.org",NULL};
     for (unsigned i=0; inputs[i]; ++i)
-        if (!chat_link(inputs[i],link) || strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid")) return 1;
-    for (unsigned i=0; reject[i]; ++i) if (chat_link(reject[i],link)) return 2;
-    puts("test: chat link normalization and rejection passed");
+        if (!teams_link(inputs[i],FALSE,link) || strcmp(link,CHAT_PREFIX "alice%2Btest%40example.invalid")) return 1;
+    for (unsigned i=0; reject[i]; ++i) if (teams_link(reject[i],FALSE,link)) return 2;
+    if (!teams_link("ms-sfb://call?id=sip%3Aalice%2Btest%40example.invalid",TRUE,link) ||
+        strcmp(link,CALL_PREFIX "alice%2Btest%40example.invalid") ||
+        teams_link("ms-sfb://chat?id=a@example.org",TRUE,link) ||
+        teams_link("ms-sfb://call?id=a@example.org&withVideo=true",TRUE,link) ||
+        teams_link("ms-sfb://call?id=a@example.org,b@example.org",TRUE,link)) return 20;
+    puts("test: chat and call link normalization and rejection passed");
     int status=card_test();
     return status ? status : registry_test();
 }
