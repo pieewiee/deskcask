@@ -231,6 +231,70 @@ static void check_pane(HWND ui, int kind)
     }
 }
 
+/* Redrawing an entire Inspector while typing can leave both Word windows
+ * permanently invalid. Check update regions, never keystrokes or text. */
+static struct {
+    HWND root, editor;
+    RECT client;
+    unsigned samples;
+    ULONGLONG next;
+} editor_state;
+
+static BOOL fully_invalid(HWND window)
+{
+    RECT client, dirty;
+    return GetClientRect(window, &client) && !IsRectEmpty(&client) &&
+           GetUpdateRect(window, &dirty, FALSE) && EqualRect(&client, &dirty);
+}
+
+static BOOL editor_stalled(HWND root, HWND editor, ULONGLONG now)
+{
+    RECT r;
+    if (!editor || !GetClientRect(root, &r) || r.right < 320 || r.bottom < 160 ||
+        !fully_invalid(editor) || !fully_invalid(GetParent(editor))) {
+        editor_state.samples = 0;
+        return FALSE;
+    }
+    if (editor_state.root != root || editor_state.editor != editor ||
+        !EqualRect(&r, &editor_state.client)) {
+        editor_state.root = root;
+        editor_state.editor = editor;
+        editor_state.client = r;
+        editor_state.samples = 0;
+        editor_state.next = 0;
+    }
+    if (now < editor_state.next) return FALSE;
+    editor_state.next = now + 250;
+    if (++editor_state.samples < 3) return FALSE;
+    editor_state.samples = 0;
+    editor_state.next = now + 15000;
+    return TRUE;
+}
+
+static BOOL check_editor(HWND root)
+{
+    DWORD thread = GetWindowThreadProcessId(root, NULL);
+    GUITHREADINFO g = {.cbSize = sizeof(g)};
+    WCHAR name[32];
+    if (!thread || !GetGUIThreadInfo(thread, &g) || g.hwndActive != root ||
+        g.hwndMoveSize || g.hwndCapture || !g.hwndFocus ||
+        GetAncestor(g.hwndFocus, GA_ROOT) != root ||
+        !GetClassNameW(g.hwndFocus, name, 32) || lstrcmpW(name, L"_WwG") ||
+        !GetClassNameW(GetParent(g.hwndFocus), name, 32) || lstrcmpW(name, L"_WwB")) {
+        if (editor_state.root == root) editor_state.samples = 0;
+        return FALSE;
+    }
+    if (editor_stalled(root, g.hwndFocus, GetTickCount64())) {
+        /* Repeating the current size is ignored by Outlook. Recompute the
+         * layout and immediately restore it without moving the real window. */
+        const RECT *r = &editor_state.client;
+        UINT state = IsZoomed(root) ? SIZE_MAXIMIZED : SIZE_RESTORED;
+        if (PostMessageW(root, WM_SIZE, state, MAKELPARAM(r->right - 1, r->bottom)))
+            PostMessageW(root, WM_SIZE, state, MAKELPARAM(r->right, r->bottom));
+    }
+    return TRUE;
+}
+
 static BOOL CALLBACK check_header(HWND root, LPARAM unused)
 {
     if (!outlook(root) || !IsWindowVisible(root) || IsIconic(root)) return TRUE;
@@ -238,7 +302,8 @@ static BOOL CALLBACK check_header(HWND root, LPARAM unused)
     HWND grid=FindWindowExW(root,NULL,L"OutlookGrid",NULL);
     RECT g,r;
     if (!grid) {
-        check_pane(ribbon(root),RIBBON);
+        /* Never invalidate the entire Inspector under a focused editor. */
+        check_pane(ribbon(root), check_editor(root) ? MAIN_RIBBON : RIBBON);
         return TRUE;
     }
     if (!IsWindowVisible(grid) || !GetWindowRect(grid,&g)) return TRUE;

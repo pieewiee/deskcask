@@ -1,0 +1,20 @@
+/* The shell activation callbacks used by Outlook when opening attachments.
+ * Use local type names to avoid collisions with newer SDK headers. */
+import "shobjidl.idl";
+
+[object, uuid(997706ef-f880-453b-8118-39e1a2d2655a), pointer_default(unique)]
+interface IMs365HandlerInfo : IUnknown
+{
+    HRESULT GetApplicationDisplayName([out, string] LPWSTR *value);
+    HRESULT GetApplicationPublisher([out, string] LPWSTR *value);
+    HRESULT GetApplicationIconReference([out, string] LPWSTR *value);
+}
+
+[object, uuid(35094a87-8bb1-4237-96c6-c417eebdb078), pointer_default(unique)]
+interface IMs365HandlerActivationHost : IUnknown
+{
+    HRESULT BeforeCoCreateInstance([in] REFCLSID clsidHandler,
+        [in] IShellItemArray *itemsBeingActivated, [in] IMs365HandlerInfo *handlerInfo);
+    HRESULT BeforeCreateProcess([in, string] LPCWSTR applicationPath,
+        [in, string] LPCWSTR commandLine, [in] IMs365HandlerInfo *handlerInfo);
+}

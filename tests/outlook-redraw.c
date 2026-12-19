@@ -131,8 +131,25 @@ int main(void)
     ValidateRect(root,NULL);
     check_pane(ribbonui,RIBBON);
     CHECK(details_repaired==2 && GetUpdateRect(root,NULL,FALSE));
+    HWND word = make(L"_WwB", root, 0, 180);
+    HWND editor = make(L"_WwG", word, 0, 180);
+    InvalidateRect(word, NULL, FALSE);
+    InvalidateRect(editor, NULL, FALSE);
+    CHECK(!editor_stalled(root, editor, 1000));
+    CHECK(!editor_stalled(root, editor, 1050));
+    CHECK(!editor_stalled(root, editor, 1750));
+    ValidateRect(editor, NULL);
+    InvalidateRect(editor, &row, FALSE);
+    CHECK(!editor_stalled(root, editor, 2500));
+    InvalidateRect(editor, NULL, FALSE);
+    CHECK(!editor_stalled(root, editor, 3250));
+    CHECK(!editor_stalled(root, editor, 4000));
+    CHECK(editor_stalled(root, editor, 4750));
+    CHECK(!editor_stalled(root, editor, 5500));
+    CHECK(!editor_stalled(root, editor, 6250));
+    CHECK(!editor_stalled(root, editor, 7000));
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: header, folder box, attachment bar, ribbon, scoped updates, selection and retry limit passed");
+    puts("test: header, folder box, attachment bar, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }

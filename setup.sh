@@ -12,6 +12,7 @@
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
 #   ./setup.sh test-shaders   Check Direct2D shader reuse and time device creation
 #   ./setup.sh test-http   Test WinHTTP locally with synthetic responses
+#   ./setup.sh outlook-home  Start Outlook attachment saves in the Linux home directory
 #   ./setup.sh pdf         Enable host PDF opening for Outlook attachments
 #   ./setup.sh undo-pdf    Restore Wine browser defaults for this integration
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
@@ -85,6 +86,61 @@ test_http() (
   python3 "$R/tests/test_outlook_http.py"
 )
 
+outlook_home() (
+  local x="$R/data/prefix/dosdevices/x:"
+  [[ -d "$x" && "$x" -ef "$HOME" ]] || { echo 'X: must point at your Linux home' >&2; exit 1; }
+  "$R/ms365" exec reg add 'HKCU\Software\Microsoft\Office\16.0\Outlook\Options' \
+    /v DefaultPath /t REG_SZ /d 'X:\' /f
+)
+
+# Outlook marshals the shell's activation callbacks before invoking the PDF
+# command. Generate a real COM proxy/stub pair using the existing Wine SDK.
+attachment_proxy() (
+  local prefix="$R/data/prefix" name=ms365-handler.dll
+  local dll="$prefix/drive_c/windows/system32/$name" win="C:\windows\system32\\$name"
+  local host='{35094A87-8BB1-4237-96C6-C417EEBDB078}' info='{997706EF-F880-453B-8118-39E1A2D2655A}'
+  local clsid="HKCR\CLSID\\$host\InprocServer32" id current found=0
+  for id in "$host" "$info"; do
+    current=$("$R/ms365" exec reg query "HKCR\Interface\\$id\ProxyStubClsid32" /ve 2>/dev/null |
+      tr -d '\r' | sed -n 's/^.*REG_SZ  *//p') || current=
+    [[ -z "$current" || ${current^^} == "$host" ]] ||
+      { echo "Preserving existing COM proxy for $id" >&2; exit 1; }
+    if [[ -n "$current" ]]; then ((++found)); fi
+  done
+  current=$("$R/ms365" exec reg query "$clsid" /ve 2>/dev/null |
+    tr -d '\r' | sed -n 's/^.*REG_SZ  *//p') || current=
+  [[ -z "$current" || ${current,,} == "${win,,}" ]] ||
+    { echo "Preserving the existing activation host" >&2; exit 1; }
+  if [[ $1 == undo-pdf ]]; then
+    if [[ $found == 2 && -n "$current" && -f "$dll" ]]; then
+      "$R/ms365" exec regsvr32.exe /s /u "$win"
+      unlink "$dll"
+    fi
+    exit 0
+  fi
+  local inc="$R/shims/build/wayland/work/proton-ge-custom/wine/include" img d
+  [[ -f "$inc/shobjidl.idl" ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
+  d=$(mktemp -d "$R/shims/build/handler.XXXXXX")
+  trap 'rm -rf -- "$d"' EXIT
+  cp "$R/tools/outlook-handler.idl" "$d/handler.idl"
+  img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
+  podman run --rm --userns=keep-id --security-opt label=disable --network=none \
+    -v "$inc:/idl:ro" -v "$d:/work" -w /work -e CCACHE_DISABLE=1 "$img" bash -ec '
+      x86_64-w64-mingw32-widl -I/idl -m64 -Oif -h -u -p handler.idl
+      x86_64-w64-mingw32-widl --dlldata-only handler
+      printf "EXPORTS\n DllGetClassObject PRIVATE\n DllCanUnloadNow PRIVATE\n DllRegisterServer PRIVATE\n DllUnregisterServer PRIVATE\n" > handler.def
+      x86_64-w64-mingw32-gcc -O2 -shared -DREGISTER_PROXY_DLL -Wl,--no-insert-timestamp \
+        -o ms365-handler.dll handler.def handler_i.c handler_p.c dlldata.c -lrpcrt4 -lole32 -luuid'
+  if ! cmp -s "$d/$name" "$dll"; then
+    mv -f "$d/$name" "$dll"
+  fi
+  "$R/ms365" exec regsvr32.exe /s "$win"
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$d/handler-test.exe" \
+    "$R/tests/outlook-handler.c" -lole32 -luuid
+  "$R/ms365" exec "$d/handler-test.exe"
+)
+
 pdf() (
   R=$(realpath "$R")
   local key='HKCU\Software\Wine\WineBrowser' marker="$R/data/prefix/.ms365-pdf"
@@ -96,6 +152,7 @@ pdf() (
     echo "Preserving the existing Wine browser setting" >&2
     exit 1
   fi
+  attachment_proxy "$1"
   if [[ $1 == undo-pdf ]]; then
     [[ -z "$old" ]] || "$R/ms365" exec reg delete "$key" /v Browsers /f
     unlink "$marker" 2>/dev/null || true
@@ -269,4 +326,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,16p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,16p "$0";; esac

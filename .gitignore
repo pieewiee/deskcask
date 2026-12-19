@@ -18,6 +18,7 @@
 !/tests/outlook-chat.c
 !/tests/outlook-shaders.c
 !/tests/outlook-http.c
+!/tests/outlook-handler.c
 !/tests/test_outlook_http.py
 !/tests/test_outlook_pdf.py
 !/tests/word-segmenter.cpp
@@ -30,6 +31,7 @@
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c
 !/tools/outlook-pdf.py
+!/tools/outlook-handler.idl
 !/tools/outlook-chat.c
 !/tools/outlook-card.h
 !/tools/c2r-classes.py

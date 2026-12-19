@@ -94,7 +94,9 @@ Wine Direct2D compiles the same six shaders each time it creates a device. The O
 
 With the mail list visible, `./ms365 redraw benchmark` requests ten synchronous repaints and reports the median and range. Keep the same message, pane layout and window size when comparing runs. The measurement includes the window's response to a follow-up message. It does not time server access or frame delivery over RDP.
 
-A separate helper checks for black areas in the message list header, folder pane, app rail, attachment strip and ribbon every 750 ms. When a top-level window appears or is restored, the helper allows the layout to settle and checks it after approximately 300, 650 and 1000 ms. Each restore resets the retry limit for that window. Selecting a message or focusing a child control does not trigger a full repaint. Only a fully black ribbon in a separate message window triggers a repaint of the entire window.
+A separate helper checks for black areas in the message list header, folder pane, app rail, attachment strip and ribbon every 750 ms. When a top-level window appears or is restored, the helper allows the layout to settle and checks it after approximately 300, 650 and 1000 ms. Each restore resets the retry limit for that window. Selecting a message or focusing a child control does not trigger a full repaint. A fully black ribbon in a separate message window can trigger a full repaint. With the Word editor focused, the helper repairs only the ribbon.
+
+A full repaint while typing can leave the editor and its parent continuously marked for repaint. After three full invalidations at successive checks with a stable window size, the helper requests a layout pass at one pixel less width and immediately at the actual width. It leaves the desktop window in place and waits at least 15 seconds before retrying. It checks window classes and paint regions without monitoring keystrokes or reading the document.
 
 Some controls ignore ordinary paint requests. The helper posts hover and leave messages to a fully black attachment strip or a persistently black header or side control when the pointer is outside it and neither main mouse button is down. It never clicks, moves the pointer, reads message text or saves pixels. After two consecutive repair attempts it pauses checks on that control for 15 seconds or until the next restore.
 
@@ -102,7 +104,11 @@ Run `./ms365 redraw check` for a single inspection with repair counts or `./ms36
 
 ### Outlook PDF attachments
 
-If a sandboxed PDF viewer cannot access files opened from the Steam runtime, run `./setup.sh pdf` and restart Outlook. This optional integration configures WineBrowser in the Office prefix and preserves any existing custom browser setting by declining to overwrite it. It requires a short checkout path without commas or whitespace. Run `./setup.sh undo-pdf` before moving the checkout or to restore the default route.
+Run `./setup.sh pdf` after the Wine build and restart Outlook. This optional setup uses the existing SDK to generate and register COM proxies for `IHandlerActivationHost` and `IHandlerInfo` in the Office prefix. Without them Outlook can fail after confirming **Open**, before launching the file handler. Setup tests a callback between two COM apartments, including propagation of a refusal. Outlook's attachment prompt stays enabled.
+
+The same command configures WineBrowser and declines to overwrite another custom browser or proxy registration. It requires a short checkout path without commas or whitespace. Run `./setup.sh undo-pdf` before moving the checkout or to remove this integration.
+
+To start Outlook's attachment save dialog in your Linux home directory, run `./setup.sh outlook-home`. It verifies that the prefix maps `X:` to your home directory and sets Outlook's per-user `Options\DefaultPath`. It leaves the Wine Documents directory and other apps unchanged.
 
 While Outlook runs, a same-user Unix socket accepts local PDF paths in this prefix's Outlook attachment cache. The helper checks file ownership, location, type and PDF signature, then asks the host's `xdg-open` to open the file. The desktop portal can grant the viewer access to that file. Other links continue through the runtime's `xdg-open`. This opens PDFs externally and does not add an in-pane preview handler.
 
