@@ -13,7 +13,7 @@
 #   ./setup.sh test-shaders   Check Direct2D shader reuse and time device creation
 #   ./setup.sh test-http   Test WinHTTP locally with synthetic responses
 #   ./setup.sh outlook-home  Start Outlook attachment saves in the Linux home directory
-#   ./setup.sh pdf         Enable host PDF opening for Outlook attachments
+#   ./setup.sh pdf         Open Outlook PDF attachments in native Edge
 #   ./setup.sh undo-pdf    Restore Wine browser defaults for this integration
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
 set -euo pipefail
@@ -145,7 +145,11 @@ pdf() (
   R=$(realpath "$R")
   local key='HKCU\Software\Wine\WineBrowser' marker="$R/data/prefix/.ms365-pdf"
   local cmd="$R/tools/outlook-pdf.py,xdg-open" old
-  [[ -f "$R/data/prefix/user.reg" && -x "$R/tools/outlook-pdf.py" && -x /usr/bin/xdg-open ]] || exit 1
+  [[ -f "$R/data/prefix/user.reg" && -x "$R/tools/outlook-pdf.py" ]] || exit 1
+  if [[ $1 == pdf && ! -x /usr/bin/microsoft-edge-stable ]]; then
+    echo "Install native Microsoft Edge Stable before enabling the Outlook PDF helper" >&2
+    exit 1
+  fi
   [[ "$R" != *[,[:space:]]* && ${#R} -lt 80 ]] || { echo "Use a short checkout path without commas or spaces" >&2; exit 1; }
   old=$("$R/ms365" exec reg query "$key" /v Browsers 2>/dev/null | tr -d '\r' | sed -n 's/^ *Browsers  *REG_[^ ]*  *//p') || old=
   if [[ -n "$old" && $old != "$cmd" ]]; then

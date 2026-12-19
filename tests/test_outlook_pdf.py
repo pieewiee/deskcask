@@ -46,3 +46,45 @@ class Attachment(unittest.TestCase):
                         'https://example.invalid/anything', self.file.as_uri()):
                 pdf.forward(uri)
                 launch.assert_called_with('xdg-open', 'xdg-open', uri)
+
+    def test_edge_uses_a_private_copy_after_outlook_removes_source(self):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)), \
+                patch('subprocess.Popen') as popen, patch('threading.Thread'):
+            self.assertEqual(pdf.launch_pdf(self.file), b'1')
+            self.file.unlink()
+            stored, = pdf.runtime_folder().glob('view-*/*.PDF')
+            self.assertEqual(stored.read_bytes(), b'%PDF-1.4\n')
+            self.assertEqual(stored.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(stored.parent.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(popen.call_args.args[0],
+                             ['/usr/bin/microsoft-edge-stable', '--new-window', stored.as_uri()])
+
+    def test_identical_names_and_expiry(self):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            runtime = pdf.runtime_folder()
+            first = pdf.snapshot(self.file, runtime)
+            self.file.write_bytes(b'%PDF-1.7\n')
+            second = pdf.snapshot(self.file, runtime)
+            self.assertNotEqual(first.parent, second.parent)
+            self.assertNotEqual(first.read_bytes(), second.read_bytes())
+            now = second.parent.stat().st_mtime
+            os.utime(first.parent, (now - pdf.LIFETIME, now - pdf.LIFETIME))
+            pdf.expire(runtime, now)
+            self.assertFalse(first.parent.exists())
+            self.assertTrue(second.is_file())
+
+    def test_refuse_nonprivate_runtime_and_changed_source(self):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)):
+            runtime = pdf.runtime_folder()
+            self.file.write_bytes(b'changed source')
+            with self.assertRaises(OSError):
+                pdf.snapshot(self.file, runtime)
+            runtime.chmod(0o755)
+            with self.assertRaises(OSError):
+                pdf.runtime_folder()
+
+    def test_missing_edge_removes_copy(self):
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)), \
+                patch('subprocess.Popen', side_effect=FileNotFoundError), patch('threading.Thread'):
+            self.assertEqual(pdf.launch_pdf(self.file), b'E')
+            self.assertFalse(list(pdf.runtime_folder().iterdir()))

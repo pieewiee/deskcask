@@ -110,7 +110,9 @@ The same command configures WineBrowser and declines to overwrite another custom
 
 To start Outlook's attachment save dialog in your Linux home directory, run `./setup.sh outlook-home`. It verifies that the prefix maps `X:` to your home directory and sets Outlook's per-user `Options\DefaultPath`. It leaves the Wine Documents directory and other apps unchanged.
 
-While Outlook runs, a same-user Unix socket accepts local PDF paths in this prefix's Outlook attachment cache. The helper checks file ownership, location, type and PDF signature, then asks the host's `xdg-open` to open the file. The desktop portal can grant the viewer access to that file. Other links continue through the runtime's `xdg-open`. This opens PDFs externally and does not add an in-pane preview handler.
+Outlook PDF attachments open in a new window of the native Microsoft Edge installation (`/usr/bin/microsoft-edge-stable`). Other links continue through the runtime's `xdg-open`. The desktop's default browser and PDF association stay unchanged. This integration does not add an in-pane preview handler.
+
+Outlook may delete the source file when the message closes. The same-user helper verifies the cache location, ownership, file type and PDF signature, then creates a read-only copy in a unique private directory under `$XDG_RUNTIME_DIR/ms365-outlook-pdf`. The helper removes copies older than one hour at startup and once per minute while active. If Outlook exits earlier, cleanup occurs on the next launch or when Linux removes the runtime directory. Use **Save As** for a permanent copy.
 
 ### Local Office registrations
 
