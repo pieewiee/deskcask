@@ -1,4 +1,4 @@
-/* Coalesce Outlook layout events and repair missed NetUI header paints. */
+/* Repair missing NetUI paints without redrawing the mail body on selection. */
 #define UNICODE
 #include <windows.h>
 #include <stdio.h>
@@ -7,6 +7,7 @@
 static DWORD target;
 static HWND pending;
 static UINT_PTR timer;
+static unsigned restore_pass;
 static unsigned paints;
 
 static BOOL outlook(HWND h)
@@ -59,58 +60,289 @@ static HWND list_header(HWND root)
     return NULL;
 }
 
-static unsigned checked, repaired;
+/* Separate NetUI surfaces to the left of the grid host the app rail and
+ * the folder tree. Sample at 1/5 resolution, never the grid or reading pane.
+ * COLORONCOLOR matters: the default AND filter creates false black pixels. */
+static BOOL black_box(HWND ui)
+{
+    RECT r;
+    if (!GetClientRect(ui,&r) || r.right<24 || r.bottom<80 ||
+        r.right>1600 || r.bottom>8192) return FALSE;
+    HDC dc=GetDC(ui);
+    if (!dc) return FALSE;
+    int width=r.right/5, height=r.bottom/5;
+    HDC mem=CreateCompatibleDC(dc);
+    BITMAPINFO info={0};
+    info.bmiHeader=(BITMAPINFOHEADER){sizeof(BITMAPINFOHEADER),width,-height,1,32,BI_RGB};
+    DWORD *pixels=NULL;
+    HBITMAP image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,(void **)&pixels,NULL,0);
+    HGDIOBJ old=image && mem ? SelectObject(mem,image) : NULL;
+    BOOL black=FALSE;
+    if (old && SetStretchBltMode(mem,COLORONCOLOR) &&
+        StretchBlt(mem,0,0,width,height,dc,0,0,r.right,r.bottom,SRCCOPY)) {
+        GdiFlush();
+        /* Require a rectangle of 4 by 3 samples and confirm its center
+         * against the visible source rather than a clipped bitmap area. */
+        int probes=0;
+        for (int y=0;y+2<height && !black && probes<6;y++) {
+            int run=0;
+            for (int x=0;x<width;x++) {
+                DWORD *p=pixels+y*width+x;
+                if ((p[0]|p[width]|p[2*width])&0xffffff) run=0;
+                else if (++run==4) {
+                    int cx=(x-1)*r.right/width, cy=(y+1)*r.bottom/height;
+                    black=PtVisible(dc,cx,cy) && GetPixel(dc,cx,cy)==RGB(0,0,0);
+                    ++probes;
+                    break;
+                }
+            }
+        }
+    }
+    if (old) SelectObject(mem,old);
+    if (image) DeleteObject(image);
+    if (mem) DeleteDC(mem);
+    ReleaseDC(ui,dc);
+    return black;
+}
+
+static unsigned checked, repaired, side_checked, side_repaired;
+static unsigned details_checked, details_repaired;
+
+static BOOL black_surface(HWND ui)
+{
+    RECT r;
+    if (!GetClientRect(ui,&r) || r.right<160 || r.bottom<24) return FALSE;
+    HDC dc=GetDC(ui);
+    if (!dc) return FALSE;
+    BOOL black=TRUE;
+    for (int y=1;y<=4 && black;y++)
+        for (int x=1;x<=7;x++)
+            if (GetPixel(dc,r.right*x/8,r.bottom*y/5)!=RGB(0,0,0)) {
+                black=FALSE;
+                break;
+            }
+    ReleaseDC(ui,dc);
+    return black;
+}
+
+/* In a reading pane the attachment strip is a NetUI host in its own
+ * rctrl_renwnd32, directly inside the message dialog. Never visit _WwG. */
+static HWND attachment_bar(HWND root)
+{
+    HWND pane=FindWindowExW(root,NULL,L"rctrl_renwnd32",NULL);
+    HWND frame=pane ? FindWindowExW(pane,NULL,L"AfxWndW",NULL) : NULL;
+    HWND view=frame ? FindWindowExW(frame,NULL,L"AfxWndW",NULL) : NULL;
+    HWND dialog=view ? FindWindowExW(view,NULL,L"#32770",NULL) : NULL;
+    if (!dialog) return NULL;
+    HWND bar=NULL;
+    while ((bar=FindWindowExW(dialog,bar,L"rctrl_renwnd32",NULL))) {
+        HWND host=FindWindowExW(bar,NULL,L"NetUINativeHWNDHost",NULL);
+        HWND ui=host ? FindWindowExW(host,NULL,L"NetUIHWND",NULL) : NULL;
+        RECT r;
+        if (ui && IsWindowVisible(ui) && GetClientRect(ui,&r) && r.right>=160 &&
+            r.bottom>=24 && r.bottom<=220) return ui;
+    }
+    return NULL;
+}
+
+static HWND ribbon(HWND root)
+{
+    HWND dock=NULL;
+    while ((dock=FindWindowExW(root,dock,L"MsoCommandBarDock",NULL))) {
+        RECT r;
+        if (!IsWindowVisible(dock) || !GetClientRect(dock,&r) || r.right<240 || r.bottom<32) continue;
+        HWND bar=FindWindowExW(dock,NULL,L"MsoCommandBar",NULL);
+        HWND work=bar ? FindWindowExW(bar,NULL,L"MsoWorkPane",NULL) : NULL;
+        HWND pane=work ? FindWindowExW(work,NULL,L"NUIPane",NULL) : NULL;
+        HWND ui=pane ? FindWindowExW(pane,NULL,L"NetUIHWND",NULL) : NULL;
+        if (ui && IsWindowVisible(ui)) return ui;
+    }
+    return NULL;
+}
+
+/* NetUI can ignore WM_PAINT on a black strip until its hover state changes.
+ * Only notify that control. Do not move the cursor, click or steal capture. */
+static BOOL refresh_hover(HWND ui)
+{
+    POINT pt;
+    RECT r;
+    if (!GetCursorPos(&pt) || !GetWindowRect(ui,&r) || PtInRect(&r,pt) ||
+        (GetAsyncKeyState(VK_LBUTTON)&0x8000) || (GetAsyncKeyState(VK_RBUTTON)&0x8000))
+        return FALSE;
+    if (!PostMessageW(ui,WM_MOUSEMOVE,0,MAKELPARAM(28,20))) return FALSE;
+    PostMessageW(ui,WM_MOUSELEAVE,0,0);
+    return TRUE;
+}
+
+enum { HEADER, RAIL, FOLDERS, ATTACHMENT, RIBBON, MAIN_RIBBON };
+struct limit { HWND ui; unsigned attempts; ULONGLONG resume; };
+static struct limit limits[32];
+
+static void check_pane(HWND ui, int kind)
+{
+    if (!ui || !IsWindowVisible(ui)) return;
+    struct limit *limit=NULL;
+    for (unsigned i=0;i<sizeof limits/sizeof *limits;i++) {
+        if (limits[i].ui==ui) { limit=&limits[i]; break; }
+        if (!limit && (!limits[i].ui || !IsWindow(limits[i].ui))) limit=&limits[i];
+    }
+    if (!limit) return;
+    if (limit->ui!=ui) *limit=(struct limit){.ui=ui};
+    ULONGLONG now=GetTickCount64();
+    if (now<limit->resume) return;
+    BOOL black;
+    if (kind==HEADER) {
+        RECT r;
+        if (!GetClientRect(ui,&r)) return;
+        HDC dc=GetDC(ui);
+        if (!dc) return;
+        black=black_band(dc,r.right,r.bottom);
+        ReleaseDC(ui,dc);
+        checked++;
+    } else if (kind==ATTACHMENT || kind==RIBBON || kind==MAIN_RIBBON) {
+        black=black_surface(ui);
+        details_checked++;
+    } else {
+        black=black_box(ui);
+        side_checked++;
+    }
+    if (!black) {
+        limit->attempts=0;
+        return;
+    }
+    UINT flags=RDW_INVALIDATE|RDW_ALLCHILDREN;
+    if (kind==HEADER) flags|=RDW_ERASE;
+    /* Avoid erasing a valid surface while Outlook is building adjacent
+     * controls. A second black sample can require a NetUI hover update. */
+    if (kind==ATTACHMENT) {
+        if (!refresh_hover(ui)) return;
+        details_repaired++;
+    } else if (kind==RIBBON) {
+        if (RedrawWindow(GetAncestor(ui,GA_ROOT),NULL,NULL,flags|RDW_ERASE)) details_repaired++;
+    } else if (kind==MAIN_RIBBON) {
+        if (RedrawWindow(ui,NULL,NULL,flags)) details_repaired++;
+    } else if ((limit->attempts && refresh_hover(ui)) || RedrawWindow(ui,NULL,NULL,flags)) {
+        if (kind==HEADER) repaired++;
+        else side_repaired++;
+    }
+    if (++limit->attempts>=2) {
+        limit->resume=now+15000;
+        limit->attempts=0;
+    }
+}
+
 static BOOL CALLBACK check_header(HWND root, LPARAM unused)
 {
     if (!outlook(root) || !IsWindowVisible(root) || IsIconic(root)) return TRUE;
-    HWND ui = list_header(root);
-    RECT r;
-    if (!ui || !GetClientRect(ui, &r)) return TRUE;
-    HDC dc = GetDC(ui);
-    if (!dc) return TRUE;
-    BOOL black = black_band(dc, r.right, r.bottom);
-    ReleaseDC(ui, dc);
-    checked++;
-    if (black && RedrawWindow(ui, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN))
-        repaired++;
+    if (timer && pending==root) return TRUE;
+    HWND grid=FindWindowExW(root,NULL,L"OutlookGrid",NULL);
+    RECT g,r;
+    if (!grid) {
+        check_pane(ribbon(root),RIBBON);
+        return TRUE;
+    }
+    if (!IsWindowVisible(grid) || !GetWindowRect(grid,&g)) return TRUE;
+    check_pane(ribbon(root),MAIN_RIBBON);
+    check_pane(attachment_bar(root),ATTACHMENT);
+    check_pane(list_header(root),HEADER);
+    HWND host=NULL;
+    while ((host=FindWindowExW(root,host,L"NetUINativeHWNDHost",NULL))) {
+        if (!IsWindowVisible(host) || !GetWindowRect(host,&r) || r.right>g.left ||
+            r.top>g.top || r.bottom<g.bottom-4 || r.right-r.left<24) continue;
+        HWND ui=FindWindowExW(host,NULL,L"NetUIHWND",NULL);
+        check_pane(ui,r.right-r.left<80 ? RAIL : FOLDERS);
+    }
     return TRUE;
 }
 
 static void probe_headers(void)
 {
-    /* A deliberately black theme or a stuck renderer must not cause a paint loop. */
-    static unsigned consecutive;
-    static ULONGLONG resume;
-    ULONGLONG now = GetTickCount64();
-    if (now < resume) return;
-    unsigned before = repaired;
-    EnumWindows(check_header, 0);
-    if (before == repaired) consecutive = 0;
-    else if (++consecutive >= 2) {
-        resume = now + 15000;
-        consecutive = 0;
-    }
+    EnumWindows(check_header,0);
 }
 
+/* A full repaint during restore can blacken controls that were already
+ * drawn. Let the initial layout settle, then recheck only the affected
+ * window. Give its controls a new retry budget on each restore. */
 static void schedule(HWND h)
 {
-    pending = h;
     if (timer) KillTimer(NULL, timer);
-    timer = SetTimer(NULL, 0, 180, NULL);
+    pending = h;
+    restore_pass = 0;
+    for (unsigned i = 0; i < sizeof limits / sizeof *limits; ++i)
+        if (limits[i].ui && GetAncestor(limits[i].ui, GA_ROOT) == h)
+            limits[i] = (struct limit){0};
+    timer = SetTimer(NULL, 0, 300, NULL);
+}
+
+static void check_restore(void)
+{
+    KillTimer(NULL, timer);
+    timer = 0;
+    ++restore_pass;
+    if (!outlook(pending) || !IsWindowVisible(pending) || IsIconic(pending)) return;
+    check_header(pending, 0);
+    if (restore_pass < 3) timer = SetTimer(NULL, 0, 350, NULL);
 }
 
 static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object,
                               LONG child, DWORD thread, DWORD time)
 {
-    if (!h || (event == EVENT_OBJECT_LOCATIONCHANGE && object != OBJID_WINDOW)) return;
-    HWND root = GetAncestor(h, GA_ROOT);
-    if (!outlook(root)) return;
-    if (event == EVENT_OBJECT_LOCATIONCHANGE && h != root) return;
-    schedule(root);
+    /* Child focus, selection and visibility notifications are frequent
+     * during message loading. Never invalidate the entire window for them. */
+    if (!h || object!=OBJID_WINDOW || child || !outlook(h) || GetAncestor(h,GA_ROOT)!=h) return;
+    if (event==EVENT_SYSTEM_MINIMIZEEND || event==EVENT_OBJECT_SHOW) schedule(h);
+}
+
+static BOOL CALLBACK find_grid_window(HWND h, LPARAM unused)
+{
+    if (!outlook(h) || !IsWindowVisible(h) || IsIconic(h) || !IsWindowEnabled(h) ||
+        !FindWindowExW(h, NULL, L"OutlookGrid", NULL)) return TRUE;
+    pending = h;
+    GetWindowThreadProcessId(h, &target);
+    return FALSE;
+}
+
+/* Explicit benchmark only. No selection, focus change or message access. */
+static int benchmark(void)
+{
+    LARGE_INTEGER freq, start, end;
+    double duration[10];
+    RECT rect;
+    EnumWindows(find_grid_window, 0);
+    if (!pending || !GetClientRect(pending, &rect)) {
+        puts("Outlook benchmark needs a visible mail list.");
+        return 1;
+    }
+    QueryPerformanceFrequency(&freq);
+    for (int i = 0; i < 10; ++i) {
+        DWORD_PTR result;
+        RECT current;
+        if (!outlook(pending) || !IsWindowEnabled(pending) || IsIconic(pending) ||
+            !GetClientRect(pending, &current) || !EqualRect(&rect, &current) ||
+            !SendMessageTimeoutW(pending, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &result))
+            return 2;
+        QueryPerformanceCounter(&start);
+        if (!RedrawWindow(pending, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW) ||
+            !SendMessageTimeoutW(pending, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &result))
+            return 3;
+        QueryPerformanceCounter(&end);
+        double value = 1000.0 * (end.QuadPart - start.QuadPart) / freq.QuadPart;
+        int j = i;
+        while (j && duration[j-1] > value) {
+            duration[j] = duration[j-1];
+            --j;
+        }
+        duration[j] = value;
+        Sleep(400);
+    }
+    printf("Outlook repaint %ldx%ld (10 samples): median %.1f ms, range %.1f to %.1f ms\n",
+            rect.right, rect.bottom, (duration[4] + duration[5]) / 2, duration[0], duration[9]);
+    return 0;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !lstrcmpA(argv[1], "benchmark")) return benchmark();
     if (argc == 1) {
         EnumWindows(find_window, TRUE);
         printf("Outlook redraw: %u\n", paints);
@@ -119,7 +351,9 @@ int main(int argc, char **argv)
     if (argc == 2 && !lstrcmpA(argv[1], "check")) {
         probe_headers();
         printf("Outlook headers checked: %u, redraws requested: %u\n", checked, repaired);
-        return checked ? 0 : 1;
+        printf("Outlook side panes checked: %u, redraws requested: %u\n",side_checked,side_repaired);
+        printf("Outlook message controls checked: %u, refreshes requested: %u\n",details_checked,details_repaired);
+        return (checked || side_checked || details_checked) ? 0 : 1;
     }
     if (argc != 2 || lstrcmpA(argv[1], "watch")) return 2;
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\MS365OutlookRedraw");
@@ -132,15 +366,13 @@ int main(int argc, char **argv)
     if (!target) return 4;
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
     if (!process) return 5;
-    const DWORD events[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND,
-        EVENT_OBJECT_SHOW, EVENT_OBJECT_FOCUS, EVENT_OBJECT_SELECTION,
-        EVENT_OBJECT_LOCATIONCHANGE};
+    const DWORD events[] = {EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_SHOW};
     for (unsigned i = 0; i < sizeof events / sizeof *events; i++)
         if (!SetWinEventHook(events[i], events[i], NULL, on_event, target, 0,
                              WINEVENT_OUTOFCONTEXT)) return 6;
     UINT_PTR probe = SetTimer(NULL, 0, 750, NULL);
     if (!probe) return 7;
-    schedule(pending);
+    probe_headers();
     MSG msg;
     while (MsgWaitForMultipleObjects(1, &process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -150,10 +382,8 @@ int main(int argc, char **argv)
                 continue;
             }
             if (msg.message == WM_TIMER && timer && msg.wParam == timer) {
-                KillTimer(NULL, timer);
-                timer = 0;
-                if (outlook(pending) && IsWindowVisible(pending) && !IsIconic(pending) &&
-                    RedrawWindow(pending, NULL, NULL, RDW_INVALIDATE | RDW_ALLCHILDREN)) paints++;
+                check_restore();
+                continue;
             }
             DispatchMessageW(&msg);
         }

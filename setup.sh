@@ -8,8 +8,12 @@
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
-#   ./setup.sh test-redraw  Check a synthetic Outlook header inside the Wine prefix
+#   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
+#   ./setup.sh test-shaders   Check Direct2D shader reuse and time device creation
+#   ./setup.sh test-http   Test WinHTTP locally with synthetic responses
+#   ./setup.sh pdf         Enable host PDF opening for Outlook attachments
+#   ./setup.sh undo-pdf    Restore Wine browser defaults for this integration
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
@@ -56,6 +60,51 @@ fetch() {
     rpm2cpio wine-core-*.rpm | cpio -idmu --quiet "*x86_64-windows/d2d1.dll"
     cp "$(find . -name d2d1.dll | head -1)" /out/d2d1.dll; rpm -qp --qf "%{VERSION}-%{RELEASE}\n" wine-core-*.rpm > /out/wine-dlls.version'
 }
+
+test_shaders() (
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  local exe="$R/tools/outlook-shaders-test.exe" enabled expected
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$exe" \
+    "$R/tests/outlook-shaders.c" -ld3d11 -ldxguid
+  MS365_OUTLOOK_SHADER_CACHE=1 WINEDEBUG=-all "$R/ms365" exec "$exe" blobs 2>&1 |
+    grep '^test: independent blobs'
+  for enabled in 0 1; do
+    expected=$((72 * enabled))
+    MS365_OUTLOOK_SHADER_CACHE=$enabled WINEDEBUG=-all,+d3dcompiler "$R/ms365" exec "$exe" 2>&1 |
+      awk -v expected="$expected" '
+        /Reused Direct2D shader/ {hits++}
+        /^test: Direct2D/ {print; done=1}
+        END {print "Shader cache hits:", hits+0; if (!done || hits+0 != expected) exit 1}'
+  done
+)
+
+test_http() (
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/outlook-http-test.exe" \
+    "$R/tests/outlook-http.c" -lwinhttp
+  python3 "$R/tests/test_outlook_http.py"
+)
+
+pdf() (
+  R=$(realpath "$R")
+  local key='HKCU\Software\Wine\WineBrowser' marker="$R/data/prefix/.ms365-pdf"
+  local cmd="$R/tools/outlook-pdf.py,xdg-open" old
+  [[ -f "$R/data/prefix/user.reg" && -x "$R/tools/outlook-pdf.py" && -x /usr/bin/xdg-open ]] || exit 1
+  [[ "$R" != *[,[:space:]]* && ${#R} -lt 80 ]] || { echo "Use a short checkout path without commas or spaces" >&2; exit 1; }
+  old=$("$R/ms365" exec reg query "$key" /v Browsers 2>/dev/null | tr -d '\r' | sed -n 's/^ *Browsers  *REG_[^ ]*  *//p') || old=
+  if [[ -n "$old" && $old != "$cmd" ]]; then
+    echo "Preserving the existing Wine browser setting" >&2
+    exit 1
+  fi
+  if [[ $1 == undo-pdf ]]; then
+    [[ -z "$old" ]] || "$R/ms365" exec reg delete "$key" /v Browsers /f
+    unlink "$marker" 2>/dev/null || true
+  else
+    # Without /f reg.exe asks before overwriting an existing value. No stdin means no overwrite.
+    [[ $old == "$cmd" ]] || "$R/ms365" exec reg add "$key" /v Browsers /t REG_SZ /d "$cmd" </dev/null
+    touch "$marker"
+  fi
+)
 
 chat() (
   local system32="$R/data/prefix/pfx/drive_c/windows/system32"
@@ -149,10 +198,10 @@ winefix() {  # Reuse the build tree and SDK from the wayland step.
   # Wine windows.web with IVector<IJsonValue> support for JsonArray.
   cp -f "$R"/patches/windows.web/* "$B/proton-ge-custom/wine/dlls/windows.web/"
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
-    "$img" bash -euc "{ make depend && make -j\$(nproc) dlls/winex11.drv/winex11.so dlls/win32u/win32u.so dlls/winhttp/x86_64-windows/winhttp.dll dlls/windows.web/x86_64-windows/windows.web.dll dlls/combase/x86_64-windows/combase.dll; } > build-fix.log 2>&1 || { tail -40 build-fix.log; exit 1; }
+    "$img" bash -euc "{ make depend && make -j\$(nproc) dlls/winex11.drv/winex11.so dlls/win32u/win32u.so dlls/winhttp/x86_64-windows/winhttp.dll dlls/d3dcompiler_47/x86_64-windows/d3dcompiler_47.dll dlls/windows.web/x86_64-windows/windows.web.dll dlls/combase/x86_64-windows/combase.dll; } > build-fix.log 2>&1 || { tail -40 build-fix.log; exit 1; }
       strip -o $B/winex11.so dlls/winex11.drv/winex11.so; strip -o $B/win32u.so dlls/win32u/win32u.so
-      for d in winhttp windows.web combase; do x86_64-w64-mingw32-strip -o $B/\$d.dll dlls/\$d/x86_64-windows/\$d.dll 2>/dev/null || cp dlls/\$d/x86_64-windows/\$d.dll $B/\$d.dll; done"
-  for f in x86_64-unix/winex11.so x86_64-unix/win32u.so x86_64-windows/winhttp.dll x86_64-windows/windows.web.dll x86_64-windows/combase.dll; do
+      for d in winhttp d3dcompiler_47 windows.web combase; do x86_64-w64-mingw32-strip -o $B/\$d.dll dlls/\$d/x86_64-windows/\$d.dll 2>/dev/null || cp dlls/\$d/x86_64-windows/\$d.dll $B/\$d.dll; done"
+  for f in x86_64-unix/winex11.so x86_64-unix/win32u.so x86_64-windows/winhttp.dll x86_64-windows/d3dcompiler_47.dll x86_64-windows/windows.web.dll x86_64-windows/combase.dll; do
     [ -f "$lib/$f.orig" ] || cp -p "$lib/$f" "$lib/$f.orig"
     install -m755 "$B/${f##*/}" "$lib/$f"; sha256sum "$lib/$f" "$lib/$f.orig"
   done
@@ -220,4 +269,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,13p "$0";; esac
+case "${1:-}" in pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,16p "$0";; esac

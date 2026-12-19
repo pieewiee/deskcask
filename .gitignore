@@ -16,6 +16,10 @@
 !/tests/test_manage.py
 !/tests/outlook-redraw.c
 !/tests/outlook-chat.c
+!/tests/outlook-shaders.c
+!/tests/outlook-http.c
+!/tests/test_outlook_http.py
+!/tests/test_outlook_pdf.py
 !/tests/word-segmenter.cpp
 !/tools/
 /tools/*
@@ -25,11 +29,13 @@
 !/tools/word-segmenter.cpp
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c
+!/tools/outlook-pdf.py
 !/tools/outlook-chat.c
 !/tools/outlook-card.h
 !/tools/c2r-classes.py
 !/patches/
 /patches/*
+!/patches/d3dcompiler-d2d-cache.patch
 !/patches/d2d1-onenote.diff
 !/patches/d2d1-onenote.sha256
 !/patches/combase-winrt-error-stubs.patch
@@ -42,6 +48,7 @@
 !/patches/winex11-workarea-check.py
 !/patches/winex11-workarea-multimonitor.patch
 !/patches/winhttp-long-header-lines.patch
+!/patches/winhttp-receive-state.patch
 !/patches/windows.web/
 /patches/windows.web/*
 !/patches/windows.web/Makefile.in

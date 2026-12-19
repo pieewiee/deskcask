@@ -1,0 +1,50 @@
+--- a/dlls/winhttp/net.c
++++ b/dlls/winhttp/net.c
+@@ -638,6 +638,8 @@
+ {
+     *recvd = 0;
+     if (!len) return ERROR_SUCCESS;
++    /* A response callback can finish a request before the pending read resumes. */
++    if (!conn) return ERROR_WINHTTP_INCORRECT_HANDLE_STATE;
+ 
+     if (conn->secure)
+     {
+@@ -686,7 +688,11 @@
+         return ERROR_SUCCESS;
+     }
+ 
+-    if ((*recvd = sock_recv( conn->socket, buf, len, flags )) < 0) return WSAGetLastError();
++    if ((*recvd = sock_recv( conn->socket, buf, len, flags )) < 0)
++    {
++        *recvd = 0;
++        return WSAGetLastError();
++    }
+     return ERROR_SUCCESS;
+ }
+ 
+--- a/dlls/winhttp/request.c
++++ b/dlls/winhttp/request.c
+@@ -2005,6 +2005,8 @@
+     int count, bytes_read = 0;
+     DWORD ret = ERROR_SUCCESS;
+ 
++    if (end_of_read_data( request )) goto done;
++
+     if (request->read_chunked && request->read_chunked_size == ~0u
+         && (ret = start_next_chunk( request, async ))) goto done;
+ 
+@@ -2053,7 +2055,13 @@
+     DWORD size, bytes_read, bytes_total = 0, bytes_left = request->content_length - request->content_read;
+     char buffer[2048];
+ 
+-    refill_buffer( request, FALSE );
++    /* A completed response may already have returned its connection to the pool. */
++    if (!request->netconn) return;
++    if (!end_of_read_data( request ) && refill_buffer( request, FALSE ))
++    {
++        close_connection( request );
++        return;
++    }
+     for (;;)
+     {
+         if (request->read_chunked) size = sizeof(buffer);

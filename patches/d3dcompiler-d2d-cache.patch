@@ -1,0 +1,77 @@
+--- a/dlls/d3dcompiler_43/compiler.c
++++ b/dlls/d3dcompiler_43/compiler.c
+@@ -339,6 +339,59 @@
+     return hr;
+ }
+ 
++#if D3D_COMPILER_VERSION == 47
++/* The Office Direct2D override recompiles six constant shaders for every
++ * device. Keep one immutable result per shape, enabled by the launcher.
++ * The returned blob must be private because callers can mutate its bytes. */
++static HRESULT compile_d2d_shader(const void *data, SIZE_T size, const char *name,
++        const char *target, ID3DBlob **shader)
++{
++    static const char *const names[] = {"ps", "outline", "bezier_outline", "arc_outline", "triangle", "curve"};
++    static struct cached_shader
++    {
++        LONG ready;
++        SIZE_T size, code_size;
++        BYTE source[8192], code[65536];
++    } cache[ARRAY_SIZE(names)];
++    struct cached_shader *slot;
++    char enabled[2];
++    unsigned int i;
++    HRESULT hr;
++
++    for (i = 0; i < ARRAY_SIZE(names); ++i)
++        if (!strcmp(name, names[i])) break;
++    if (i == ARRAY_SIZE(names) || strcmp(target, i ? "vs_4_0" : "ps_4_0")
++            || size > sizeof(cache[0].source)
++            || GetEnvironmentVariableA("MS365_OUTLOOK_SHADER_CACHE", enabled, sizeof(enabled)) != 1
++            || enabled[0] != '1')
++        return S_FALSE;
++
++    slot = &cache[i];
++    if (InterlockedCompareExchange(&slot->ready, 0, 0) == 1)
++    {
++        if (slot->size != size || memcmp(slot->source, data, size)) return S_FALSE;
++        if (FAILED(hr = D3DCreateBlob(slot->code_size, shader))) return hr;
++        memcpy(ID3D10Blob_GetBufferPointer(*shader), slot->code, slot->code_size);
++        TRACE("Reused Direct2D shader %s.\n", name);
++        return S_OK;
++    }
++
++    /* Concurrent initial callers may compile independently. Only the first
++     * successful one publishes, and readers never wait for the compiler. */
++    hr = D3DCompile2(data, size, name, NULL, NULL, "main", target, 0, 0, 0, NULL, 0, shader, NULL);
++    if (hr == S_OK && *shader && ID3D10Blob_GetBufferSize(*shader) <= sizeof(slot->code)
++            && !InterlockedCompareExchange(&slot->ready, -1, 0))
++    {
++        slot->size = size;
++        slot->code_size = ID3D10Blob_GetBufferSize(*shader);
++        memcpy(slot->source, data, size);
++        memcpy(slot->code, ID3D10Blob_GetBufferPointer(*shader), slot->code_size);
++        InterlockedExchange(&slot->ready, 1);
++    }
++    return hr;
++}
++#endif
++
+ HRESULT WINAPI D3DCompile(const void *data, SIZE_T data_size, const char *filename,
+         const D3D_SHADER_MACRO *defines, ID3DInclude *include, const char *entrypoint,
+         const char *target, UINT sflags, UINT eflags, ID3DBlob **shader, ID3DBlob **error_messages)
+@@ -348,6 +401,14 @@
+             data, data_size, debugstr_a(filename), defines, include, debugstr_a(entrypoint),
+             debugstr_a(target), sflags, eflags, shader, error_messages);
+ 
++#if D3D_COMPILER_VERSION == 47
++    if (data && data_size && filename && !defines && !include && entrypoint && !strcmp(entrypoint, "main")
++            && target && !sflags && !eflags && shader && !error_messages)
++    {
++        HRESULT hr = compile_d2d_shader(data, data_size, filename, target, shader);
++        if (hr != S_FALSE) return hr;
++    }
++#endif
+     return D3DCompile2(data, data_size, filename, defines, include, entrypoint, target, sflags,
+             eflags, 0, NULL, 0, shader, error_messages);
+ }

@@ -20,7 +20,7 @@ Install Bash, Git, Python 3 with venv and pip, curl, tar, xz, unzip, patch, GNU 
 ./ms365 run word
 ```
 
-The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, Windows.Web, combase and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
+The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
 
 Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and the launcher link in `~/.local/bin`. The default Office language is German. Set `MS365_LANG=en-us` consistently during installation and use for an English Office installation.
 
@@ -66,6 +66,8 @@ The launcher joins a running Wine server even while Office is still starting. It
 
 The repaint helper reports the Windows process exit code when it observes Outlook exit. For desktop launches, check `journalctl --user -b -g 'Outlook exit status:'`. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
 
+The WinHTTP patch guards reads after a connection has been released and avoids reading past a completed chunked response. After rebuilding Wine, run `./setup.sh test-http` to exercise request reuse, partial reads, long headers and repeated end-of-file reads against a local test server. This test does not connect to Exchange.
+
 ### Outlook contacts and Teams Companion
 
 With Teams Companion installed as the Linux handler for `msteams:`, run `./setup.sh chat`. This builds and tests a link handler and installs it only in the Office prefix. Existing protocol associations are preserved. Restart Outlook after saving your work if it has cached the old associations.
@@ -88,11 +90,21 @@ key='HKCU\Software\Microsoft\Office\16.0\Common\ContactCard'
 
 ### Outlook rendering
 
-When black UI elements persist until the mouse moves over them, try `./ms365 redraw`. This asks visible Outlook windows to repaint without focusing them. A helper starts automatically with Outlook and combines bursts of focus, visibility, selection and window changes into one repaint after 180 ms of quiet. It exits with Outlook. It does not inspect messages or simulate input.
+Wine Direct2D compiles the same six shaders each time it creates a device. The Outlook launcher enables a process-local cache in the patched D3DCompiler 47. It checks the source bytes and compilation parameters, returns independent copies and writes nothing to disk. Run `./setup.sh test-shaders` to verify cache hits and compare device creation times. To disable reuse, fully exit Outlook and run `MS365_OUTLOOK_SHADER_CACHE=0 ./ms365 run outlook`.
 
-The area below the Focused and Other tabs can turn black without a window event. Every 750 ms the helper checks up to 15 color points in the visible message list header. If all are pure black it requests a repaint of that control. After two consecutive repair attempts it pauses the check for 15 seconds. It saves no pixels. Different layouts and artifacts elsewhere may still need a manual repaint.
+With the mail list visible, `./ms365 redraw benchmark` requests ten synchronous repaints and reports the median and range. Keep the same message, pane layout and window size when comparing runs. The measurement includes the window's response to a follow-up message. It does not time server access or frame delivery over RDP.
 
-Run `./ms365 redraw check` to check the header once and report how many repaint requests were issued. Rebuild the helper with `./setup.sh redraw` and run the synthetic Wine test with `./setup.sh test-redraw`. To test without the workaround, exit Outlook completely and start it with `MS365_OUTLOOK_REDRAW=0 ./ms365 run outlook`.
+A separate helper checks for black areas in the message list header, folder pane, app rail, attachment strip and ribbon every 750 ms. When a top-level window appears or is restored, the helper allows the layout to settle and checks it after approximately 300, 650 and 1000 ms. Each restore resets the retry limit for that window. Selecting a message or focusing a child control does not trigger a full repaint. Only a fully black ribbon in a separate message window triggers a repaint of the entire window.
+
+Some controls ignore ordinary paint requests. The helper posts hover and leave messages to a fully black attachment strip or a persistently black header or side control when the pointer is outside it and neither main mouse button is down. It never clicks, moves the pointer, reads message text or saves pixels. After two consecutive repair attempts it pauses checks on that control for 15 seconds or until the next restore.
+
+Run `./ms365 redraw check` for a single inspection with repair counts or `./ms365 redraw` for a manual repaint of visible Outlook windows. Rebuild with `./setup.sh redraw` and test synthetic controls with `./setup.sh test-redraw`. To disable automatic repairs, fully exit Outlook and start it with `MS365_OUTLOOK_REDRAW=0 ./ms365 run outlook`.
+
+### Outlook PDF attachments
+
+If a sandboxed PDF viewer cannot access files opened from the Steam runtime, run `./setup.sh pdf` and restart Outlook. This optional integration configures WineBrowser in the Office prefix and preserves any existing custom browser setting by declining to overwrite it. It requires a short checkout path without commas or whitespace. Run `./setup.sh undo-pdf` before moving the checkout or to restore the default route.
+
+While Outlook runs, a same-user Unix socket accepts local PDF paths in this prefix's Outlook attachment cache. The helper checks file ownership, location, type and PDF signature, then asks the host's `xdg-open` to open the file. The desktop portal can grant the viewer access to that file. Other links continue through the runtime's `xdg-open`. This opens PDFs externally and does not add an in-pane preview handler.
 
 ### Local Office registrations
 

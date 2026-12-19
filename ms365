@@ -28,6 +28,10 @@ export MS365_SPPC_SHIM="$R/shims/sppc.dll" MS365_UIA_SHIM="$R/shims/ms365uia.dll
 export MS365_OLE32_SHIM_GE="$R/shims/ole32.dll" MS365_OLE32_SHIM_SODA="$R/shims/ole32.dll"
 export MS365_MSI_COMPONENTS="$R/upstream/msi-components.py" MS365_UI_FONTS="$R/shims/fonts"
 export MS365_HOST_DRIVERS=1 MS365_MESA=/nonexistent     # Fedora: pressure-vessel uses host drivers (Mesa)
+# Cache only the six repeated Direct2D device shaders in the Outlook process.
+if [[ ${1:-} == run && ${2:-} == outlook ]]; then
+  export MS365_OUTLOOK_SHADER_CACHE="${MS365_OUTLOOK_SHADER_CACHE:-1}"
+fi
 # OneNote needs the extra Direct2D effects. Its overlapping navigation surfaces
 # require the patched Wayland driver when a Wayland display is available.
 if [[ ${1:-} == run && ${2:-} == onenote && ${MS365_ONENOTE_FIX:-1} == 1 &&
@@ -62,7 +66,7 @@ outlook_running() {
   local pid
   for pid in $(pgrep -ix 'outlook\.exe'); do
     grep -zFqx -e "WINEPREFIX=$MS365_PREFIX" -e "WINEPREFIX=$MS365_PREFIX/pfx" \
-      -e "WINEPREFIX=$MS365_PREFIX/pfx/" "/proc/$pid/environ" 2>/dev/null && return 0
+      -e "WINEPREFIX=$MS365_PREFIX/pfx/" "/proc/$pid/environ" 2>/dev/null && { outlook_pid=$pid; return 0; }
   done
   return 1
 }
@@ -140,6 +144,16 @@ if [[ ${1:-} == test-text || ( ${1:-} == run && ${2:-} == onenote && -f $R/shims
   if [[ ${1:-} == test-text ]]; then
     exec "$R/ms365" exec "$R/tools/word-segmenter-test.exe"
   fi
+fi
+
+# The optional PDF broker runs outside the Steam runtime, until Outlook exits.
+if [[ ${1:-} == run && ${2:-} == outlook && -f $MS365_PREFIX/.ms365-pdf && -x $R/tools/outlook-pdf.py ]]; then
+  (
+    for _ in {1..60}; do
+      if outlook_running; then exec "$R/tools/outlook-pdf.py" --serve "$outlook_pid"; fi
+      sleep 0.5
+    done
+  ) </dev/null >/dev/null 2>&1 &
 fi
 
 # Only installed by the optional Teams Companion setup. The helper exits with Outlook.
