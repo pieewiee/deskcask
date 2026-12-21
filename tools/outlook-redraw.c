@@ -60,9 +60,8 @@ static HWND list_header(HWND root)
     return NULL;
 }
 
-/* Separate NetUI surfaces to the left of the grid host the app rail and
- * the folder tree. Sample at 1/5 resolution, never the grid or reading pane.
- * COLORONCOLOR matters: the default AND filter creates false black pixels. */
+/* Sample only side controls and the meeting preview, never the grid or
+ * message body. COLORONCOLOR avoids the default AND filter's false blacks. */
 static BOOL black_box(HWND ui)
 {
     RECT r;
@@ -262,7 +261,11 @@ static void check_pane(HWND ui, int kind)
         black=black_band(dc,r.right,r.bottom);
         ReleaseDC(ui,dc);
         checked++;
-    } else if (kind==ATTACHMENT || kind==MEETING || kind==RIBBON || kind==MAIN_RIBBON) {
+    } else if (kind==MEETING) {
+        /* Calendar grid lines are black too. Require a solid rectangle. */
+        black=black_surface(ui) || black_box(ui);
+        details_checked++;
+    } else if (kind==ATTACHMENT || kind==RIBBON || kind==MAIN_RIBBON) {
         black=black_surface(ui);
         details_checked++;
     } else {
@@ -418,12 +421,42 @@ static void check_restore(void)
     if (restore_pass < 3) timer = SetTimer(NULL, 0, 350, NULL);
 }
 
+/* The preview can turn black after a successful initial paint. Check
+ * briefly after SHOW, then fall back to the normal low-frequency probe. */
+static HWND new_preview;
+static UINT_PTR preview_timer;
+static unsigned preview_ticks;
+
+static void check_new_preview(void)
+{
+    if (!preview_ticks) return;
+    if (!--preview_ticks) {
+        KillTimer(NULL,preview_timer);
+        preview_timer=0;
+    }
+    HWND root=GetAncestor(new_preview,GA_ROOT);
+    if (!root || !outlook(root) || IsIconic(root) ||
+        !FindWindowExW(root,NULL,L"OutlookGrid",NULL)) return;
+    HWND day=meeting_preview(message_dialog(root));
+    if (day==new_preview) check_pane(day,MEETING);
+}
+
 static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object,
                               LONG child, DWORD thread, DWORD time)
 {
     /* Child focus, selection and visibility notifications are frequent
      * during message loading. Never invalidate the entire window for them. */
-    if (!h || object!=OBJID_WINDOW || child || !outlook(h) || GetAncestor(h,GA_ROOT)!=h) return;
+    if (!h || object!=OBJID_WINDOW || child) return;
+    if (event==EVENT_OBJECT_SHOW) {
+        WCHAR name[32];
+        if (GetClassNameW(h,name,32) && !lstrcmpW(name,L"DayViewWnd")) {
+            new_preview=h;
+            if (!preview_timer) preview_timer=SetTimer(NULL,0,40,NULL);
+            preview_ticks=preview_timer ? 10 : 0;
+            return;
+        }
+    }
+    if (!outlook(h) || GetAncestor(h,GA_ROOT)!=h) return;
     if (event==EVENT_SYSTEM_MINIMIZEEND || event==EVENT_OBJECT_SHOW) schedule(h);
 }
 
@@ -535,6 +568,10 @@ int main(int argc, char **argv)
     while (MsgWaitForMultipleObjects(1, &process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) return 0;
+            if (msg.message == WM_TIMER && preview_timer && msg.wParam == preview_timer) {
+                check_new_preview();
+                continue;
+            }
             if (msg.message == WM_TIMER && msg.wParam == scroll) {
                 refresh_scroll();
                 continue;

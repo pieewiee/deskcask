@@ -98,7 +98,7 @@ With the mail list visible, `./ms365 redraw benchmark` requests ten synchronous 
 
 A separate helper checks for black areas in the message list header, folder pane, app rail, attachment strip, meeting preview and ribbon every 750 ms. When a top-level window appears or is restored, the helper allows the layout to settle and checks it after approximately 300, 650 and 1000 ms. Each restore resets the retry limit for that window. Selecting a message or focusing a child control does not trigger a full repaint. A fully black ribbon in a separate message window can trigger a full repaint. With the Word editor focused, the helper repairs only the ribbon.
 
-For meeting invitations, a fully black `DayViewWnd` requires a background erase as well as a repaint. The helper limits both operations to the preview inside the message dialog. It leaves the main calendar alone.
+For meeting invitations, the calendar preview (`DayViewWnd`) can go black after a successful initial paint. The helper checks for solid black rectangles every 40 ms for the first 400 ms after the preview appears, then returns to the regular schedule. Affected previews need a background erase as well as a repaint. The helper limits both operations to the preview inside the message dialog. It leaves the main calendar alone.
 
 The reading pane can show repeated bands during rapid scroll reversals. The helper samples the Word view's scrollbar position every 80 ms with a bounded wait. A position change requests a repaint of the message body only. A new view, changed scrollbar range or changed page size establishes a new baseline. This workaround can still leave a brief artifact between samples. It does not inspect the body pixels or install an input hook.
 
