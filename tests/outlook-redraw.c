@@ -273,6 +273,39 @@ int main(void)
     ShowWindow(popup,SW_SHOWNOACTIVATE);
     CHECK(MoveWindow(action,0,0,60,76,FALSE));
     CHECK(draft_dialog(popup)==form && compose_body(pagebody));
+    /* The address field's focus must not suppress startup recovery.
+     * Alternate invalid and valid samples as in the observed paint loop. */
+    while (PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE)) {}
+    CHECK(defer_draft_paint(popup,form,100));
+    for (int i=0;i<12;i++) {
+        if (i%2) {
+            InvalidateRect(pageword,NULL,FALSE);
+            InvalidateRect(pagebody,NULL,FALSE);
+        } else {
+            ValidateRect(pageword,NULL);
+            ValidateRect(pagebody,NULL);
+        }
+        sample_drafts(100+i*20);
+    }
+    CHECK(PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    CHECK(LOWORD(msg.lParam)==396 && HIWORD(msg.lParam)==300);
+    CHECK(PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    CHECK(LOWORD(msg.lParam)==397 && HIWORD(msg.lParam)==300);
+    CHECK(defer_draft_paint(popup,form,1000));
+    for (int i=0;i<12;i++) sample_drafts(1000+i*20);
+    CHECK(!PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    CHECK(defer_draft_paint(popup,form,16000));
+    for (int i=0;i<12;i++) {
+        if (i==2) ValidateRect(pagebody,NULL);
+        sample_drafts(16000+i*20);
+    }
+    CHECK(!PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    InvalidateRect(pagebody,NULL,FALSE);
+    CHECK(defer_draft_paint(popup,form,17000));
+    CHECK(MoveWindow(popup,-3000,-3000,420,300,FALSE));
+    for (int i=0;i<12;i++) sample_drafts(17000+i*20);
+    CHECK(!PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    CHECK(RedrawWindow(popup,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
     dc=GetDC(action);
     RECT button={0,0,60,76};
     CHECK(FillRect(dc,&button,GetStockObject(BLACK_BRUSH)));
@@ -292,6 +325,6 @@ int main(void)
     DestroyWindow(popup);
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: header, folder box, attachment bar, meeting preview, scroll reversals, typing bursts, backspace, pop-out recovery, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: header, folder box, attachment bar, meeting preview, scroll reversals, typing bursts, backspace, pop-out recovery, intermittent draft paints, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }

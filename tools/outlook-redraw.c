@@ -451,6 +451,71 @@ static BOOL editor_stalled(HWND root, HWND editor, ULONGLONG now)
     return TRUE;
 }
 
+static BOOL request_layout(HWND root, const RECT *r)
+{
+    /* A repeated size is ignored. Recompute the layout without moving
+     * the desktop window or taking focus from a recipient field. */
+    UINT state=IsZoomed(root) ? SIZE_MAXIMIZED : SIZE_RESTORED;
+    return PostMessageW(root,WM_SIZE,state,MAKELPARAM(r->right-1,r->bottom)) &&
+           PostMessageW(root,WM_SIZE,state,MAKELPARAM(r->right,r->bottom));
+}
+
+/* A new Inspector can alternate between complete and fully invalid frames
+ * while focus is still in To. Consecutive slow samples miss that pattern.
+ * Check briefly at the caret timer cadence, with a cooldown per draft. */
+struct draft_probe {
+    HWND root, body;
+    RECT size;
+    unsigned remaining, hits;
+    ULONGLONG resume;
+};
+static struct draft_probe drafts[16];
+
+static BOOL defer_draft_paint(HWND root, HWND dialog, ULONGLONG now)
+{
+    HWND frame=FindWindowExW(dialog,NULL,L"AfxWndA",NULL);
+    HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
+    HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
+    RECT size;
+    if (!body || !IsWindowVisible(body) || !GetClientRect(root,&size) ||
+        size.right<320 || size.bottom<160) return FALSE;
+    struct draft_probe *slot=NULL;
+    for (unsigned i=0;i<sizeof drafts/sizeof *drafts;i++) {
+        if (drafts[i].root==root) { slot=&drafts[i]; break; }
+        if (!slot && (!drafts[i].root || !IsWindow(drafts[i].root))) slot=&drafts[i];
+    }
+    if (!slot) return FALSE;
+    if (slot->body==body && slot->root==root) {
+        if (slot->remaining) return TRUE;
+        if (!fully_invalid(body) && !fully_invalid(word) && !fully_invalid(dialog)) return FALSE;
+        if (now<slot->resume) return TRUE;
+    }
+    *slot=(struct draft_probe){.root=root,.body=body,.size=size,.remaining=12};
+    return TRUE;
+}
+
+static void sample_drafts(ULONGLONG now)
+{
+    for (unsigned i=0;i<sizeof drafts/sizeof *drafts;i++) {
+        struct draft_probe *d=&drafts[i];
+        if (!d->remaining) continue;
+        HWND h=d->root;
+        RECT size;
+        if (!IsWindowVisible(d->body) || !IsWindowEnabled(h) || IsIconic(h) ||
+            !GetClientRect(h,&size) || !EqualRect(&size,&d->size)) {
+            d->remaining=0;
+            continue;
+        }
+        if (fully_invalid(d->body) && fully_invalid(GetParent(d->body))) d->hits++;
+        if (--d->remaining || d->hits<4) continue;
+        GUITHREADINFO g={.cbSize=sizeof(g)};
+        DWORD thread=GetWindowThreadProcessId(h,NULL);
+        if (!thread || !GetGUIThreadInfo(thread,&g) || g.hwndCapture || g.hwndMoveSize ||
+            !outlook(h) || !compose_body(d->body) || GetAncestor(d->body,GA_ROOT)!=h) continue;
+        if (request_layout(h,&size)) d->resume=now+15000;
+    }
+}
+
 static BOOL check_editor(HWND root)
 {
     DWORD thread = GetWindowThreadProcessId(root, NULL);
@@ -464,14 +529,8 @@ static BOOL check_editor(HWND root)
         if (editor_state.root == root) editor_state.samples = 0;
         return FALSE;
     }
-    if (editor_stalled(root, g.hwndFocus, GetTickCount64())) {
-        /* Repeating the current size is ignored by Outlook. Recompute the
-         * layout and immediately restore it without moving the real window. */
-        const RECT *r = &editor_state.client;
-        UINT state = IsZoomed(root) ? SIZE_MAXIMIZED : SIZE_RESTORED;
-        if (PostMessageW(root, WM_SIZE, state, MAKELPARAM(r->right - 1, r->bottom)))
-            PostMessageW(root, WM_SIZE, state, MAKELPARAM(r->right, r->bottom));
-    }
+    if (editor_stalled(root,g.hwndFocus,GetTickCount64()))
+        request_layout(root,&editor_state.client);
     return TRUE;
 }
 
@@ -483,8 +542,9 @@ static BOOL CALLBACK check_header(HWND root, LPARAM unused)
     RECT g,r;
     if (!grid) {
         HWND draft=draft_dialog(root);
-        BOOL editing=check_editor(root);
-        check_pane(ribbon(root), (draft || editing) ? MAIN_RIBBON : RIBBON);
+        if (draft && defer_draft_paint(root,draft,GetTickCount64())) return TRUE;
+        BOOL editing=draft || check_editor(root);
+        check_pane(ribbon(root), editing ? MAIN_RIBBON : RIBBON);
         if (draft) check_pane(GetDlgItem(draft,4256),DRAFT);
         return TRUE;
     }
@@ -687,6 +747,7 @@ int main(int argc, char **argv)
                 continue;
             }
             if (msg.message == WM_TIMER && msg.wParam == typing) {
+                sample_drafts(GetTickCount64());
                 check_caret();
                 continue;
             }
