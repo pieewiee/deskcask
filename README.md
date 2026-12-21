@@ -50,6 +50,10 @@ Associations use the desktop MIME database. Files sharing a MIME type use the sa
 
 The launcher runs a second Office app in the existing prefix while retaining DXVK. The defaults use XWayland for most apps, dark mode and reduced Office animations. OneNote prefers the patched native Wayland driver when available. The Wine patches address dragging maximized windows, panel placement, desktop resolution changes after an RDP reconnect and several Outlook compatibility issues.
 
+### Excel startup
+
+If Excel reports “IOPL not enabled” when opening a workbook, check that the installed language folder under `Office16` contains `XLLEX.DLL`. On startup the launcher repairs the links to this file in `Office16` and the matching Data Model resources folder. Relative links work even when Proton cannot see a host path such as `/var/home`. Existing DLL files are preserved.
+
 ### OneNote rendering
 
 A blank OneNote window with only the search field visible can occur when Wine fails to initialize Direct2D effects. The OneNote build adds Wine's Atlas, Tile and 3D Transform registrations, supports clearing effect inputs, and handles blend nodes that need no draw information. These registrations do not implement every Direct2D operation.

@@ -57,6 +57,30 @@ class Maintenance(unittest.TestCase):
             self.cli("open", "outlook", arg, fail=True)
         self.assertFalse(calls.exists())
 
+    def test_excel_language_links_survive_runtime_path_changes(self):
+        root = self.prefix / "drive_c/Program Files/Microsoft Office/root"
+        source = root / "Office16/1031/XLLEX.DLL"
+        shared = root / "Office16/XLLEX.DLL"
+        model = root / "vfs/ProgramFilesCommonX64/Microsoft Shared/Office16/DataModelv16/Resources/1031/XLLEX.DLL"
+        source.parent.mkdir(parents=True)
+        model.parent.mkdir(parents=True)
+        source.write_bytes(b"locale")
+        shared.symlink_to(source)  # Resolves on the host but may fail in Proton.
+        model.symlink_to(self.root / "missing/XLLEX.DLL")
+        workbook = self.root / "Test workbook.xlsx"
+        workbook.touch()
+
+        self.cli("open", "excel", str(workbook))
+        for link in (shared, model):
+            self.assertFalse(os.path.isabs(os.readlink(link)))
+            self.assertTrue(link.samefile(source))
+        shared.unlink()
+        shared.write_bytes(b"installed")
+        self.cli("run", "excel")
+        self.assertFalse(shared.is_symlink())
+        self.assertEqual(shared.read_bytes(), b"installed")
+        self.assertTrue(model.samefile(source))
+
     def test_outlook_reuse_and_start_race(self):
         (self.prefix / ".ms365-classes").write_text("5-base")
         (self.root / "upstream/ms365.sh").write_text(

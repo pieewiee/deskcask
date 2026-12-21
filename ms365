@@ -81,14 +81,30 @@ fi
 : "${MS365_EXCLUDE:=Teams OneDrive Lync Bing Groove Access Publisher}"
 export MS365_LANG MS365_VERSION MS365_WAYLAND MS365_EXCLUDE
 
-# Excel needs its language module in both locations to avoid IOPL error 197.
+# Excel reports IOPL error 197 if it cannot load XLLEX.DLL. Fedora's
+# /var/home alias is absent inside some Steam runtimes. Keep both links
+# relative even if an old absolute link resolves on the host.
 o=$MS365_HOME/prefix/pfx/drive_c/Program\ Files/Microsoft\ Office/root
-for l in "$o"/Office16/[0-9][0-9][0-9][0-9]; do
-  [ -f "$l/XLLEX.DLL" ] || continue
-  d=$o/vfs/ProgramFilesCommonX64/Microsoft\ Shared/Office16/DataModelv16/Resources/${l##*/}
-  [ ! -d "$d" ] || [ -e "$d/XLLEX.DLL" ] || ln -s "$l/XLLEX.DLL" "$d/XLLEX.DLL"
-  [ -e "$o/Office16/XLLEX.DLL" ] || ln -s "$l/XLLEX.DLL" "$o/Office16/XLLEX.DLL"
-done
+excel_language_link() {
+  local source=$1 link=$2
+  if [[ -L $link ]]; then
+    # Keep an existing locale choice and any unrelated working override.
+    if [[ -e $link ]]; then
+      [[ $link -ef $source && $(readlink -- "$link") == /* ]] || return 0
+    fi
+  elif [[ -e $link ]]; then
+    return 0
+  fi
+  ln -srfT -- "$source" "$link"
+}
+if [[ ${1:-} == run && ${2:-} == excel ]]; then
+  for l in "$o"/Office16/[0-9][0-9][0-9][0-9]; do
+    [[ -f $l/XLLEX.DLL ]] || continue
+    d="$o/vfs/ProgramFilesCommonX64/Microsoft Shared/Office16/DataModelv16/Resources/${l##*/}"
+    [[ ! -d $d ]] || excel_language_link "$l/XLLEX.DLL" "$d/XLLEX.DLL"
+    excel_language_link "$l/XLLEX.DLL" "$o/Office16/XLLEX.DLL"
+  done
+fi
 
 if [[ -f "$R/local/start.sh" ]]; then source "$R/local/start.sh" 9<&-; fi
 
