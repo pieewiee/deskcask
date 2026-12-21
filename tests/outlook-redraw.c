@@ -20,6 +20,17 @@ static HWND make(const WCHAR *name, HWND parent, int y, int height)
     return window;
 }
 
+static int position, page=100;
+static LRESULT CALLBACK scroll_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
+{
+    if (msg!=SBM_GETSCROLLINFO) return DefWindowProcW(h,msg,wp,lp);
+    SCROLLINFO *si=(SCROLLINFO *)lp;
+    si->nMax=999;
+    si->nPage=page;
+    si->nPos=position;
+    return TRUE;
+}
+
 int main(void)
 {
     target = GetCurrentProcessId();
@@ -96,14 +107,14 @@ int main(void)
     CHECK(!timer && restore_pass==3 && !GetUpdateRect(root,NULL,FALSE));
     ShowWindow(grid, SW_HIDE);
     CHECK(!list_header(root));
-    HWND reader=make(L"rctrl_renwnd32",root,0,300);
-    HWND panel=make(L"AfxWndW",reader,0,300);
+    HWND reading_pane=make(L"rctrl_renwnd32",root,0,300);
+    HWND panel=make(L"AfxWndW",reading_pane,0,300);
     HWND view=make(L"AfxWndW",panel,0,300);
     HWND dialog=make(L"#32770",view,0,300);
     HWND bandhost=make(L"rctrl_renwnd32",dialog,0,47);
     HWND striphost=make(L"NetUINativeHWNDHost",bandhost,0,47);
     HWND strip=make(L"NetUIHWND",striphost,0,47);
-    CHECK(attachment_bar(root)==strip);
+    CHECK(attachment_bar(message_dialog(root))==strip);
     dc=GetDC(strip);
     RECT striprect={0,0,397,47};
     CHECK(FillRect(dc,&striprect,dark));
@@ -118,7 +129,7 @@ int main(void)
     CHECK(PeekMessageW(&msg,strip,WM_MOUSELEAVE,WM_MOUSELEAVE,PM_REMOVE));
     CHECK(!PeekMessageW(&msg,strip,WM_LBUTTONDOWN,WM_LBUTTONUP,PM_REMOVE));
     ShowWindow(strip,SW_HIDE);
-    CHECK(!attachment_bar(root));
+    CHECK(!attachment_bar(message_dialog(root)));
     HWND dock=make(L"MsoCommandBarDock",root,0,98);
     HWND cmd=make(L"MsoCommandBar",dock,0,98);
     HWND work=make(L"MsoWorkPane",cmd,0,98);
@@ -131,6 +142,49 @@ int main(void)
     ValidateRect(root,NULL);
     check_pane(ribbonui,RIBBON);
     CHECK(details_repaired==2 && GetUpdateRect(root,NULL,FALSE));
+    HWND calendar=make(L"AfxWndW",dialog,50,158);
+    HWND day=make(L"DayViewWnd",calendar,0,158);
+    CHECK(meeting_preview(message_dialog(root))==day);
+    CHECK(!meeting_preview(NULL));
+    dc=GetDC(day);
+    RECT preview={0,0,397,158};
+    CHECK(FillRect(dc,&preview,GetStockObject(BLACK_BRUSH)));
+    ReleaseDC(day,dc);
+    ValidateRect(root,NULL);
+    ValidateRect(day,NULL);
+    check_pane(day,MEETING);
+    CHECK(details_repaired==3 && GetUpdateRect(day,NULL,FALSE));
+    CHECK(!GetUpdateRect(root,NULL,FALSE));
+    CHECK(UpdateWindow(day) && !black_surface(day));
+    check_pane(day,MEETING);
+    CHECK(details_repaired==3);
+    ShowWindow(day,SW_HIDE);
+    CHECK(!meeting_preview(dialog));
+    HWND message=make(L"AfxWndA",dialog,0,180);
+    HWND document=make(L"_WwB",message,0,180);
+    HWND body=make(L"_WwG",document,0,180);
+    HWND scroll=make(L"NUIScrollbar",document,0,180);
+    SetWindowLongPtrW(scroll,GWLP_WNDPROC,(LONG_PTR)scroll_proc);
+    track_reader(root,message_dialog(root));
+    CHECK(reader.bar==scroll && reader.body==body);
+    ValidateRect(body,NULL);
+    ValidateRect(grid,NULL);
+    CHECK(!refresh_scroll());
+    for (int i=0;i<10;i++) {
+        position=i%2 ? 0 : 160;
+        CHECK(refresh_scroll() && GetUpdateRect(body,NULL,FALSE));
+        CHECK(!GetUpdateRect(root,NULL,FALSE) && !GetUpdateRect(grid,NULL,FALSE));
+        ValidateRect(body,NULL);
+        CHECK(!refresh_scroll() && !GetUpdateRect(body,NULL,FALSE));
+    }
+    position=20;
+    page++;
+    CHECK(!refresh_scroll());
+    ShowWindow(scroll,SW_HIDE);
+    position=40;
+    CHECK(!refresh_scroll());
+    track_reader(root,dialog);
+    CHECK(!reader.bar && !refresh_scroll());
     HWND word = make(L"_WwB", root, 0, 180);
     HWND editor = make(L"_WwG", word, 0, 180);
     InvalidateRect(word, NULL, FALSE);
@@ -150,6 +204,6 @@ int main(void)
     CHECK(!editor_stalled(root, editor, 7000));
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: header, folder box, attachment bar, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: header, folder box, attachment bar, meeting preview, scroll reversals, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }

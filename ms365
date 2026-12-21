@@ -92,8 +92,12 @@ if [[ $# == 2 && $1 == run && $2 == outlook && ! -v MS365_APP_ARGS ]]; then
   flock -xn 8 || exit 0
   if outlook_running; then
     # Reuse the current window without repeating registry or DLL setup.
-    export PROTON_VERB="${PROTON_VERB:-run}"
-    set -- exec "$o/Office16/OUTLOOK.EXE" /recycle
+    if [[ -f $redraw ]]; then
+      set -- exec "$redraw" activate
+    else
+      export PROTON_VERB="${PROTON_VERB:-run}"
+      set -- exec "$o/Office16/OUTLOOK.EXE" /recycle
+    fi
   else
     launcher=$$
     (

@@ -72,6 +72,10 @@ class Maintenance(unittest.TestCase):
                     last = log.read_text().splitlines()[-1]
                     if recycle:
                         self.assertTrue(last.startswith("run exec ") and last.endswith("/OUTLOOK.EXE /recycle"))
+                        (self.root / "tools/outlook-redraw.exe").touch()
+                        subprocess.run(cmd, cwd=self.root, env=env, check=True, timeout=5)
+                        self.assertEqual(log.read_text().splitlines()[-1],
+                                         f"runinprefix exec {self.root}/tools/outlook-redraw.exe activate")
                     else:
                         self.assertEqual(last, "run run outlook")
                 finally:

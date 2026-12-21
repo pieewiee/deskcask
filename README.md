@@ -62,9 +62,11 @@ The integration test refreshes the registration, activates the class through Win
 
 ### Outlook startup and exit diagnostics
 
-The launcher joins a running Wine server even while Office is still starting. It coalesces repeated plain Outlook launches for up to 60 seconds while waiting for the first process. Once Outlook is running, a plain launch requests the existing window with [Outlook's /recycle switch](https://support.microsoft.com/en-gb/office/lifecycle/command-line-switches-for-microsoft-office-products). Files and explicit options are passed through separately. Starting another app never issues a prefix-wide stop.
+The launcher joins a running Wine server even while Office is still starting. It coalesces repeated plain Outlook launches for up to 60 seconds while waiting for the first process. Once Outlook is running, the repaint helper activates the existing window directly. This avoids starting another Click-to-Run process while Office has the package locked, which can produce error `0x5-0x0`. Installations without the helper fall back to Outlook's `/recycle` switch. Files and explicit options are passed through separately. Starting another app never issues a prefix-wide stop.
 
 The repaint helper reports the Windows process exit code when it observes Outlook exit. For desktop launches, check `journalctl --user -b -g 'Outlook exit status:'`. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
+
+If the log shows `XI_BadDevice` during `X_GetDeviceButtonMapping` just before an exit with code 1, an XInput device may have disappeared while Wine was reading its button map. The X11 driver patch handles that error during open, query and close, drops the stale mapping and retries on a new input event. Other X11 errors still follow Wine's normal error handling. Restart each affected app after installing the rebuilt driver.
 
 The WinHTTP patch guards reads after a connection has been released and avoids reading past a completed chunked response. After rebuilding Wine, run `./setup.sh test-http` to exercise request reuse, partial reads, long headers and repeated end-of-file reads against a local test server. This test does not connect to Exchange.
 
@@ -94,7 +96,11 @@ Wine Direct2D compiles the same six shaders each time it creates a device. The O
 
 With the mail list visible, `./ms365 redraw benchmark` requests ten synchronous repaints and reports the median and range. Keep the same message, pane layout and window size when comparing runs. The measurement includes the window's response to a follow-up message. It does not time server access or frame delivery over RDP.
 
-A separate helper checks for black areas in the message list header, folder pane, app rail, attachment strip and ribbon every 750 ms. When a top-level window appears or is restored, the helper allows the layout to settle and checks it after approximately 300, 650 and 1000 ms. Each restore resets the retry limit for that window. Selecting a message or focusing a child control does not trigger a full repaint. A fully black ribbon in a separate message window can trigger a full repaint. With the Word editor focused, the helper repairs only the ribbon.
+A separate helper checks for black areas in the message list header, folder pane, app rail, attachment strip, meeting preview and ribbon every 750 ms. When a top-level window appears or is restored, the helper allows the layout to settle and checks it after approximately 300, 650 and 1000 ms. Each restore resets the retry limit for that window. Selecting a message or focusing a child control does not trigger a full repaint. A fully black ribbon in a separate message window can trigger a full repaint. With the Word editor focused, the helper repairs only the ribbon.
+
+For meeting invitations, a fully black `DayViewWnd` requires a background erase as well as a repaint. The helper limits both operations to the preview inside the message dialog. It leaves the main calendar alone.
+
+The reading pane can show repeated bands during rapid scroll reversals. The helper samples the Word view's scrollbar position every 80 ms with a bounded wait. A position change requests a repaint of the message body only. A new view, changed scrollbar range or changed page size establishes a new baseline. This workaround can still leave a brief artifact between samples. It does not inspect the body pixels or install an input hook.
 
 A full repaint while typing can leave the editor and its parent continuously marked for repaint. After three full invalidations at successive checks with a stable window size, the helper requests a layout pass at one pixel less width and immediately at the actual width. It leaves the desktop window in place and waits at least 15 seconds before retrying. It checks window classes and paint regions without monitoring keystrokes or reading the document.
 

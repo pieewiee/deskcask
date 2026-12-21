@@ -1,0 +1,110 @@
+--- a/dlls/winex11.drv/mouse.c
++++ b/dlls/winex11.drv/mouse.c
+@@ -54,6 +54,7 @@
+ #define OEMRESOURCE
+ 
+ #include "x11drv.h"
++#include <X11/extensions/XIproto.h>
+ #include "xfixes.h"
+ #include "winreg.h"
+ #include "wine/server.h"
+@@ -244,7 +245,9 @@
+ };
+ 
+ static struct mouse_button_mapping *pointer_mapping;
+-static struct mouse_button_mapping *device_mapping;
++static int xinput_error_base;
++/* Each thread handles slave switches on its own Display. */
++static __thread struct mouse_button_mapping device_mapping;
+ 
+ #ifdef HAVE_X11_EXTENSIONS_XINPUT_H
+ 
+@@ -264,31 +267,37 @@
+     free( InterlockedExchangePointer( (void**)&pointer_mapping, tmp ) );
+ }
+ 
++static int mapping_error( Display *display, XErrorEvent *event, void *arg )
++{
++    return event->request_code == xinput2_opcode && event->error_code == xinput_error_base + XI_BadDevice &&
++           (event->minor_code == X_OpenDevice || event->minor_code == X_GetDeviceButtonMapping ||
++            event->minor_code == X_CloseDevice);
++}
++
+ static void update_device_mapping( Display *display, int deviceid )
+ {
+-    struct mouse_button_mapping *tmp;
+     XDevice *device;
++    int count = 0;
+ 
+-    if (!deviceid || !(device = pXOpenDevice( display, deviceid )))
+-    {
+-        WARN( "Unable to open cursor device %d\n", deviceid );
+-        return;
+-    }
++    /* Xwayland can remove a slave between XI_DeviceChanged and any of
++     * these requests. A stale mapping must not apply to the next device. */
++    device_mapping.deviceid = 0;
++    if (!deviceid) return;
+ 
+-    if (!(tmp = malloc( sizeof(*tmp) )))
++    X11DRV_expect_error( display, mapping_error, NULL );
++    if ((device = pXOpenDevice( display, deviceid )))
+     {
+-        WARN( "Unable to allocate device mapping.\n" );
++        count = pXGetDeviceButtonMapping( display, device, device_mapping.buttons, ARRAY_SIZE(device_mapping.buttons) );
+         pXCloseDevice( display, device );
++        XSync( display, False ); /* CloseDevice has no reply. */
++    }
++    if (X11DRV_check_error() || count <= 0 || count > ARRAY_SIZE(device_mapping.buttons))
++    {
++        WARN( "No button mapping for device %d\n", deviceid );
+         return;
+     }
+-
+-    tmp->deviceid = deviceid;
+-    tmp->button_count = ARRAY_SIZE( tmp->buttons );
+-    tmp->button_count = pXGetDeviceButtonMapping( display, device, tmp->buttons, tmp->button_count );
+-
+-    free( InterlockedExchangePointer( (void**)&device_mapping, tmp ) );
+-
+-    pXCloseDevice( display, device );
++    device_mapping.button_count = count;
++    device_mapping.deviceid = deviceid;
+ }
+ 
+ void X11DRV_InitMouse( Display *display )
+@@ -1871,11 +1880,13 @@
+ 
+     if (!thread_data->xinput2_rawinput) return FALSE;
+ 
+-    if (!device_mapping || device_mapping->deviceid != event->sourceid)
++    if (device_mapping.deviceid != event->sourceid)
+         update_device_mapping( event->display, event->sourceid );
+ 
+-    if (button >= 0 && device_mapping)  button = device_mapping->buttons[button] - 1;
+-    if (button >= 0 && pointer_mapping) button = pointer_mapping->buttons[button] - 1;
++    if (device_mapping.deviceid && (unsigned int)button < device_mapping.button_count)
++        button = device_mapping.buttons[button] - 1;
++    if (pointer_mapping && (unsigned int)button < pointer_mapping->button_count)
++        button = pointer_mapping->buttons[button] - 1;
+ 
+     if (button < 0 || button >= NB_BUTTONS) return FALSE;
+     if (event->deviceid != thread_data->xinput2_pointer) return FALSE;
+@@ -1954,7 +1965,7 @@
+ void x11drv_xinput2_load(void)
+ {
+ #if defined(SONAME_LIBXI)
+-    int event, error;
++    int event;
+     void *libxi_handle = dlopen( SONAME_LIBXI, RTLD_NOW );
+ 
+     if (!libxi_handle)
+@@ -1985,7 +1996,7 @@
+ 
+ #undef LOAD_FUNCPTR
+ 
+-    xinput2_available = XQueryExtension( gdi_display, "XInputExtension", &xinput2_opcode, &event, &error );
++    xinput2_available = XQueryExtension( gdi_display, "XInputExtension", &xinput2_opcode, &event, &xinput_error_base );
+ 
+     /* Until version 1.10.4 rawinput was broken in XOrg, see
+      * https://bugs.freedesktop.org/show_bug.cgi?id=30068 */

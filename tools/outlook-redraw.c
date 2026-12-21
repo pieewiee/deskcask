@@ -125,14 +125,29 @@ static BOOL black_surface(HWND ui)
     return black;
 }
 
-/* In a reading pane the attachment strip is a NetUI host in its own
- * rctrl_renwnd32, directly inside the message dialog. Never visit _WwG. */
-static HWND attachment_bar(HWND root)
+static HWND message_dialog(HWND root)
 {
     HWND pane=FindWindowExW(root,NULL,L"rctrl_renwnd32",NULL);
     HWND frame=pane ? FindWindowExW(pane,NULL,L"AfxWndW",NULL) : NULL;
     HWND view=frame ? FindWindowExW(frame,NULL,L"AfxWndW",NULL) : NULL;
-    HWND dialog=view ? FindWindowExW(view,NULL,L"#32770",NULL) : NULL;
+    return view ? FindWindowExW(view,NULL,L"#32770",NULL) : NULL;
+}
+
+/* The calendar preview in a meeting request is a separate control.
+ * Do not match day views in the main Outlook calendar. */
+static HWND meeting_preview(HWND dialog)
+{
+    HWND frame=NULL;
+    if (!dialog) return NULL;
+    while ((frame=FindWindowExW(dialog,frame,L"AfxWndW",NULL))) {
+        HWND day=FindWindowExW(frame,NULL,L"DayViewWnd",NULL);
+        if (day && IsWindowVisible(day)) return day;
+    }
+    return NULL;
+}
+
+static HWND attachment_bar(HWND dialog)
+{
     if (!dialog) return NULL;
     HWND bar=NULL;
     while ((bar=FindWindowExW(dialog,bar,L"rctrl_renwnd32",NULL))) {
@@ -143,6 +158,54 @@ static HWND attachment_bar(HWND root)
             r.bottom>=24 && r.bottom<=220) return ui;
     }
     return NULL;
+}
+
+/* Only the reading pane's Word view has this path from the mail grid.
+ * NUIScrollbar exposes the position through SBM_GETSCROLLINFO, including
+ * when scrolling with keys or dragging the thumb. No input hook needed. */
+struct reader {
+    HWND root, body, bar;
+    SCROLLINFO last;
+    BOOL ready;
+};
+static struct reader reader;
+
+static void track_reader(HWND root, HWND dialog)
+{
+    HWND frame=dialog ? FindWindowExW(dialog,NULL,L"AfxWndA",NULL) : NULL;
+    HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
+    HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
+    HWND bar=word ? FindWindowExW(word,NULL,L"NUIScrollbar",NULL) : NULL;
+    if (!body || !bar || !IsWindowVisible(body) || !IsWindowVisible(bar)) {
+        if (reader.root==root) reader=(struct reader){0};
+        return;
+    }
+    if (reader.root!=root || reader.body!=body || reader.bar!=bar)
+        reader=(struct reader){.root=root, .body=body, .bar=bar};
+}
+
+/* Coalesce wheel bursts, but don't wait until scrolling ends. A new
+ * document or a size change sets a baseline without forcing a repaint. */
+static BOOL refresh_scroll(void)
+{
+    if (!reader.bar) return FALSE;
+    SCROLLINFO current={.cbSize=sizeof(current), .fMask=SIF_POS|SIF_RANGE|SIF_PAGE};
+    DWORD_PTR ok=0;
+    if (!IsWindowVisible(reader.bar) || !IsWindowVisible(reader.body) ||
+        IsIconic(reader.root) || !IsWindowEnabled(reader.root) ||
+        !SendMessageTimeoutW(reader.bar,SBM_GETSCROLLINFO,0,(LPARAM)&current,
+                             SMTO_ABORTIFHUNG|SMTO_BLOCK,25,&ok) || !ok) {
+        reader.ready=FALSE;
+        return FALSE;
+    }
+    BOOL moved=reader.ready && current.nMin==reader.last.nMin &&
+        current.nMax==reader.last.nMax && current.nPage==reader.last.nPage &&
+        current.nPos!=reader.last.nPos;
+    reader.last=current;
+    reader.ready=TRUE;
+    if (!moved || GetAncestor(reader.body,GA_ROOT)!=reader.root ||
+        GetParent(reader.body)!=GetParent(reader.bar)) return FALSE;
+    return RedrawWindow(reader.body,NULL,NULL,RDW_NOCHILDREN|RDW_INVALIDATE);
 }
 
 static HWND ribbon(HWND root)
@@ -174,7 +237,7 @@ static BOOL refresh_hover(HWND ui)
     return TRUE;
 }
 
-enum { HEADER, RAIL, FOLDERS, ATTACHMENT, RIBBON, MAIN_RIBBON };
+enum { HEADER, RAIL, FOLDERS, ATTACHMENT, MEETING, RIBBON, MAIN_RIBBON };
 struct limit { HWND ui; unsigned attempts; ULONGLONG resume; };
 static struct limit limits[32];
 
@@ -199,7 +262,7 @@ static void check_pane(HWND ui, int kind)
         black=black_band(dc,r.right,r.bottom);
         ReleaseDC(ui,dc);
         checked++;
-    } else if (kind==ATTACHMENT || kind==RIBBON || kind==MAIN_RIBBON) {
+    } else if (kind==ATTACHMENT || kind==MEETING || kind==RIBBON || kind==MAIN_RIBBON) {
         black=black_surface(ui);
         details_checked++;
     } else {
@@ -217,6 +280,9 @@ static void check_pane(HWND ui, int kind)
     if (kind==ATTACHMENT) {
         if (!refresh_hover(ui)) return;
         details_repaired++;
+    } else if (kind==MEETING) {
+        /* WM_PAINT alone leaves a black DayViewWnd under Wine. */
+        if (RedrawWindow(ui,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_NOCHILDREN)) details_repaired++;
     } else if (kind==RIBBON) {
         if (RedrawWindow(GetAncestor(ui,GA_ROOT),NULL,NULL,flags|RDW_ERASE)) details_repaired++;
     } else if (kind==MAIN_RIBBON) {
@@ -308,7 +374,10 @@ static BOOL CALLBACK check_header(HWND root, LPARAM unused)
     }
     if (!IsWindowVisible(grid) || !GetWindowRect(grid,&g)) return TRUE;
     check_pane(ribbon(root),MAIN_RIBBON);
-    check_pane(attachment_bar(root),ATTACHMENT);
+    HWND dialog=message_dialog(root);
+    track_reader(root,dialog);
+    check_pane(attachment_bar(dialog),ATTACHMENT);
+    check_pane(meeting_preview(dialog),MEETING);
     check_pane(list_header(root),HEADER);
     HWND host=NULL;
     while ((host=FindWindowExW(root,host,L"NetUINativeHWNDHost",NULL))) {
@@ -405,8 +474,31 @@ static int benchmark(void)
     return 0;
 }
 
+/* Reuse Outlook without a second Click-to-Run startup while the package
+ * is locked. Prefer the Explorer and honor its modal dialog, if any. */
+static BOOL CALLBACK find_explorer(HWND h, LPARAM unused)
+{
+    if (!outlook(h) || !IsWindowVisible(h)) return TRUE;
+    if (!pending) pending=h;
+    if (!FindWindowExW(h,NULL,L"OutlookGrid",NULL)) return TRUE;
+    pending=h;
+    return FALSE;
+}
+
+static int activate(void)
+{
+    EnumWindows(find_explorer,0);
+    if (!pending) return 1;
+    HWND h=GetLastActivePopup(pending);
+    if (!h || !IsWindowVisible(h) || IsWindowEnabled(pending)) h=pending;
+    if (IsIconic(h)) ShowWindowAsync(h,SW_RESTORE);
+    SetForegroundWindow(h);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !lstrcmpA(argv[1], "activate")) return activate();
     if (argc == 2 && !lstrcmpA(argv[1], "benchmark")) return benchmark();
     if (argc == 1) {
         EnumWindows(find_window, TRUE);
@@ -436,12 +528,17 @@ int main(int argc, char **argv)
         if (!SetWinEventHook(events[i], events[i], NULL, on_event, target, 0,
                              WINEVENT_OUTOFCONTEXT)) return 6;
     UINT_PTR probe = SetTimer(NULL, 0, 750, NULL);
-    if (!probe) return 7;
+    UINT_PTR scroll = SetTimer(NULL, 0, 80, NULL);
+    if (!probe || !scroll) return 7;
     probe_headers();
     MSG msg;
     while (MsgWaitForMultipleObjects(1, &process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) return 0;
+            if (msg.message == WM_TIMER && msg.wParam == scroll) {
+                refresh_scroll();
+                continue;
+            }
             if (msg.message == WM_TIMER && msg.wParam == probe) {
                 probe_headers();
                 continue;
