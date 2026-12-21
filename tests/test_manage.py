@@ -31,6 +31,32 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(result.returncode == 0, not fail, result.stderr)
         return result.stdout.strip()
 
+    def test_desktop_file_arguments(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text('printf "%s\\n" "$@" > "$R/called"\n')
+        calls = self.root / "called"
+        for app, ext, switches in (
+                ("word", "docx", []), ("excel", "XLSX", []), ("powerpoint", "pptx", []),
+                ("powerpoint", "ppsx", ["/s"]), ("onenote", "onetoc2", ["/navigate"]),
+                ("outlook", "MsG", ["/f"]), ("outlook", "eml", ["/eml"]),
+                ("outlook", "ics", ["/ical"]), ("outlook", "vcs", ["/vcal"]),
+                ("outlook", "vcf", ["/v"]), ("outlook", "oft", ["/t"])):
+            with self.subTest(ext=ext):
+                file = self.root / f"Übung #1 %20.{ext}"
+                file.touch()
+                for arg in (str(file), file.as_uri()):
+                    self.cli("open", app, arg)
+                    self.assertEqual(calls.read_text().splitlines(), ["run", app, *switches, str(file)])
+        self.cli("open", "word")
+        self.assertEqual(calls.read_text().splitlines(), ["run", "word"])
+        link = "mailto:test@example.invalid?subject=Hello%20world"
+        self.cli("open", "outlook", link)
+        self.assertEqual(calls.read_text().splitlines(), ["run", "outlook", "-c", "IPM.Note", "/mailto", link])
+        calls.unlink()
+        for arg in ("file://other/something.msg", "/missing/absent.msg", "/c", "https://example.invalid/a.msg"):
+            self.cli("open", "outlook", arg, fail=True)
+        self.assertFalse(calls.exists())
+
     def test_outlook_reuse_and_start_race(self):
         (self.prefix / ".ms365-classes").write_text("5-base")
         (self.root / "upstream/ms365.sh").write_text(

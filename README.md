@@ -24,6 +24,20 @@ The Wine build step is required even on X11. It builds the X11 driver, win32u, W
 
 Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and the launcher link in `~/.local/bin`. The default Office language is German. Set `MS365_LANG=en-us` consistently during installation and use for an English Office installation.
 
+### File associations
+
+Run `./setup.sh associations` to install the menu entries and make Microsoft 365 the default for the following files in your Linux user account. This requires `gio`, `update-desktop-database` and `update-mime-database`. The regular `./setup.sh desktop` command registers support without changing defaults.
+
+| Application | Extensions |
+| --- | --- |
+| Word | doc, docx, docm, dot, dotx, dotm, rtf |
+| Excel | xls, xlsx, xlsm, xlsb, xlt, xltx, xltm, csv, tsv |
+| PowerPoint | ppt, pptx, pptm, pot, potx, potm, pps, ppsx, ppsm, sldx, sldm |
+| Outlook | msg, eml, oft, ics, vcs, vcf |
+| OneNote | one, onepkg, onetoc, onetoc2 |
+
+Associations use the desktop MIME database. Files sharing a MIME type use the same application. The installer leaves PDF and `mailto:` defaults unchanged. Change individual associations in KDE System Settings under File Associations.
+
 ## Everyday use
 
 ```sh

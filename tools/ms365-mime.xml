@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.ms-outlook">
+    <comment>Outlook message</comment>
+    <comment xml:lang="de">Outlook-Nachricht</comment>
+    <generic-icon name="mail-message-new"/>
+    <glob pattern="*.msg"/>
+  </mime-type>
+  <mime-type type="application/x-outlook-template">
+    <comment>Outlook template</comment>
+    <comment xml:lang="de">Outlook-Vorlage</comment>
+    <generic-icon name="mail-message-new"/>
+    <glob pattern="*.oft"/>
+  </mime-type>
+  <mime-type type="application/onenote">
+    <comment>OneNote notebook</comment>
+    <comment xml:lang="de">OneNote-Notizbuch</comment>
+    <alias type="application/msonenote"/>
+    <glob pattern="*.one"/>
+    <glob pattern="*.onepkg"/>
+    <glob pattern="*.onetoc"/>
+    <glob pattern="*.onetoc2"/>
+  </mime-type>
+</mime-info>

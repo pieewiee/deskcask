@@ -4,6 +4,43 @@ set -euo pipefail
 R=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 source "$R/versions.env"
 export MS365_PREFIX="$R/data/prefix"
+# Desktop entries supply a single file or no argument for a menu launch.
+# Keep the CLI's explicit "run" arguments separate from shell associations.
+if [[ ${1:-} == open ]]; then
+  case ${2:-} in word|excel|powerpoint|outlook|onenote) ;; *) exit 2 ;; esac
+  app=$2
+  if [[ $# == 2 ]]; then
+    set -- run "$app"
+  elif [[ $# != 3 ]]; then
+    exit 2
+  elif [[ $app == outlook && ${3,,} == mailto:* ]]; then
+    set -- run outlook -c IPM.Note /mailto "$3"
+  else
+    file=$3
+    if [[ ${file,,} == file:* ]]; then
+      file=$(python3 -I -c '
+import sys
+from urllib.parse import unquote, urlsplit
+u = urlsplit(sys.argv[1])
+if u.netloc not in ("", "localhost") or u.query or u.fragment or not u.path.startswith("/"):
+    sys.exit("Expected a local file URL")
+print(unquote(u.path, errors="strict"))' "$file")
+    fi
+    [[ -f $file ]] || { echo "Office file not found" >&2; exit 1; }
+    file=$(realpath -- "$file")
+    case "$app:${file,,}" in
+      outlook:*.msg) set -- run outlook /f "$file" ;;
+      outlook:*.eml) set -- run outlook /eml "$file" ;;
+      outlook:*.oft) set -- run outlook /t "$file" ;;
+      outlook:*.ics) set -- run outlook /ical "$file" ;;
+      outlook:*.vcs) set -- run outlook /vcal "$file" ;;
+      outlook:*.vcf) set -- run outlook /v "$file" ;;
+      onenote:*.onetoc|onenote:*.onetoc2) set -- run onenote /navigate "$file" ;;
+      powerpoint:*.pps|powerpoint:*.ppsx|powerpoint:*.ppsm) set -- run powerpoint /s "$file" ;;
+      *) set -- run "$app" "$file" ;;
+    esac
+  fi
+fi
 case "${1:-help}" in
   doctor|test|backup|backups|rollback|testing|repair) exec python3 "$R/tools/manage.py" "$@" ;;
   help|-h|--help)

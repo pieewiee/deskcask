@@ -17,6 +17,7 @@
 #   ./setup.sh pdf         Open Outlook PDF attachments in native Edge
 #   ./setup.sh undo-pdf    Restore Wine browser defaults for this integration
 #   ./setup.sh desktop   Install desktop entries and ~/.local/bin/ms365
+#   ./setup.sh associations   Install desktop entries and select Office for supported files
 set -euo pipefail
 R=$(cd "$(dirname "$0")" && pwd)
 source "$R/versions.env"
@@ -361,25 +362,46 @@ onenote() (
 
 desktop() {
   [[ ! -e "$R/.testing" ]] || { echo "Desktop integration is disabled for testing checkouts" >&2; exit 1; }
-  local o="$R/data/prefix/pfx/drive_c/Program Files/Microsoft Office/root/Office16" a=~/.local/share/applications
-  local i=~/.local/share/icons/hicolor/256x256/apps t g; t=$(mktemp -d); mkdir -p "$a" "$i"
+  local o="$R/data/prefix/pfx/drive_c/Program Files/Microsoft Office/root/Office16"
+  local data=${XDG_DATA_HOME:-$HOME/.local/share} n app exe name mime arg type entry
+  local a="$data/applications" i="$data/icons/hicolor/256x256/apps" t g
+  local -a types=() defaults=()
+  local xml=application/vnd.openxmlformats-officedocument
+  t=$(mktemp -d)
+  mkdir -p "$a" "$i" "$data/mime/packages"
+  install -m644 "$R/tools/ms365-mime.xml" "$data/mime/packages/ms365-mime.xml"
+  update-mime-database "$data/mime"
   while read -r n app exe name mime; do
     [ -f "$o/$exe.EXE" ] || continue
-    g=$(wrestool -l -t 14 "$o/$exe.EXE" | sed -n 's/.*--name=\([^ ]*\).*/\1/p' | head -1)
-    # Extract the largest image from the first icon group.
-    wrestool -x -t 14 -n "$g" -o "$t/$app.ico" "$o/$exe.EXE" 2>/dev/null &&
-      magick "$t/$app.ico[$(magick identify -format '%w %s\n' "$t/$app.ico" | sort -rn | head -1 | cut -d' ' -f2)]" "$i/ms365-$app.png"
-    printf '%s\n' '[Desktop Entry]' Type=Application "Name=Microsoft $name" "Exec=$R/ms365 run $app %f" "Icon=ms365-$app" \
+    if [[ ${1:-} != associations || ! -s $i/ms365-$app.png ]]; then
+      g=$(wrestool -l -t 14 "$o/$exe.EXE" | sed -n 's/.*--name=\([^ ]*\).*/\1/p' | head -1)
+      wrestool -x -t 14 -n "$g" -o "$t/$app.ico" "$o/$exe.EXE" 2>/dev/null &&
+        magick "$t/$app.ico[$(magick identify -format '%w %s\n' "$t/$app.ico" | sort -rn | head -1 | cut -d' ' -f2)]" "$i/ms365-$app.png"
+    fi
+    IFS=';' read -ra types <<< "$mime"
+    for type in "${types[@]}"; do defaults+=("$type ms365-$app.desktop"); done
+    arg=%f
+    if [[ $app == outlook ]]; then
+      arg=%u
+      mime+='x-scheme-handler/mailto;'
+    fi
+    printf '%s\n' '[Desktop Entry]' Type=Application "Name=Microsoft $name" "Exec=$R/ms365 open $app $arg" "Icon=ms365-$app" \
       'Categories=Office;' "MimeType=$mime" "StartupWMClass=steam_app_36500000$n" > "$a/ms365-$app.desktop"
-  done <<'APPS'
-1 word WINWORD Word application/vnd.openxmlformats-officedocument.wordprocessingml.document;application/msword;application/rtf;
-2 excel EXCEL Excel application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;application/vnd.ms-excel;text/csv;
-3 powerpoint POWERPNT PowerPoint application/vnd.openxmlformats-officedocument.presentationml.presentation;application/vnd.ms-powerpoint;
-4 outlook OUTLOOK Outlook x-scheme-handler/mailto;
-5 onenote ONENOTE OneNote
+  done <<APPS
+1 word WINWORD Word $xml.wordprocessingml.document;$xml.wordprocessingml.template;application/msword;application/msword-template;application/vnd.ms-word.document.macroEnabled.12;application/vnd.ms-word.template.macroEnabled.12;application/rtf;
+2 excel EXCEL Excel $xml.spreadsheetml.sheet;$xml.spreadsheetml.template;application/vnd.ms-excel;application/vnd.ms-excel.sheet.binary.macroEnabled.12;application/vnd.ms-excel.sheet.macroEnabled.12;application/vnd.ms-excel.template.macroEnabled.12;text/csv;text/tab-separated-values;
+3 powerpoint POWERPNT PowerPoint $xml.presentationml.presentation;$xml.presentationml.slideshow;$xml.presentationml.template;$xml.presentationml.slide;application/vnd.ms-powerpoint;application/vnd.ms-powerpoint.presentation.macroEnabled.12;application/vnd.ms-powerpoint.slideshow.macroEnabled.12;application/vnd.ms-powerpoint.template.macroEnabled.12;application/vnd.ms-powerpoint.slide.macroEnabled.12;
+4 outlook OUTLOOK Outlook application/vnd.ms-outlook;application/x-outlook-template;message/rfc822;text/calendar;text/vcard;
+5 onenote ONENOTE OneNote application/onenote;
 APPS
+  update-desktop-database "$a"
+  if [[ ${1:-} == associations ]]; then
+    for entry in "${defaults[@]}"; do
+      gio mime "${entry% *}" "${entry##* }"
+    done
+  fi
   mkdir -p ~/.local/bin
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,16p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,16p "$0";; esac

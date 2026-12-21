@@ -27,6 +27,7 @@
 !/tools/
 /tools/*
 !/tools/manage.py
+!/tools/ms365-mime.xml
 !/tools/umu-run
 !/tools/wintool.c
 !/tools/word-segmenter.cpp
