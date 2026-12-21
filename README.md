@@ -20,6 +20,8 @@ Install Bash, Git, Python 3 with venv and pip, curl, tar, xz, unzip, patch, GNU 
 ./ms365 run word
 ```
 
+For a new Microsoft 365 Personal (Single) installation, use `MS365_PRODUCT=O365HomePremRetail ./ms365 install` for the install step. The default is `O365ProPlusRetail`. The launcher reads the installed Home, Business or ProPlus product ID from the Wine prefix for subsequent launches, status checks and repairs. An explicit `MS365_PRODUCT` takes precedence. Changing the variable alone does not convert an existing installation. Use a separate prefix when switching editions and keep a backup until you have verified sign-in and your documents.
+
 The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase, VBScript, OLE32 and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
 
 Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and the launcher link in `~/.local/bin`. The default Office language is German. Set `MS365_LANG=en-us` consistently during installation and use for an English Office installation.

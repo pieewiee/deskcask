@@ -31,6 +31,24 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(result.returncode == 0, not fail, result.stderr)
         return result.stdout.strip()
 
+    def test_installed_suite_follows_prefix(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text('echo "${MS365_PRODUCT:-default}"\n')
+
+        def product(*args, **env):
+            return subprocess.check_output(["./ms365", *args], cwd=self.root, text=True,
+                                           env=dict(PATH=os.environ["PATH"], **env)).strip()
+
+        key = r"Software\\Microsoft\\Office\\ClickToRun"
+        self.assertEqual(product("install"), "default")
+        self.reg.write_text(f'[{key}\\\\Updates] 123\n"ProductReleaseIds"="O365ProPlusRetail"\n'
+                            f'[{key}\\\\Configuration] 123\n"ProductReleaseIds"="O365HomePremRetail"\n')
+        self.assertEqual(product("open", "powerpoint"), "O365HomePremRetail")
+        self.assertEqual(product("install", "fixup"), "O365HomePremRetail")
+        self.assertEqual(product("status", MS365_PRODUCT="O365BusinessRetail"), "O365BusinessRetail")
+        self.reg.write_text(f'[{key}\\\\Configuration] 123\n"ProductReleaseIds"="O365ProPlusRetail"\n')
+        self.assertEqual(product("status"), "O365ProPlusRetail")
+
     def test_desktop_file_arguments(self):
         (self.prefix / ".ms365-classes").write_text("5-base")
         (self.root / "upstream/ms365.sh").write_text('printf "%s\\n" "$@" > "$R/called"\n')

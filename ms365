@@ -87,6 +87,18 @@ fi
 : "${MS365_EXCLUDE:=Teams OneDrive Lync Bing Groove Access Publisher}"
 export MS365_LANG MS365_VERSION MS365_WAYLAND MS365_EXCLUDE
 
+# Use the installed suite for menu launches and repairs, including after a
+# rollback. Ignore pending edition switches and unrelated Click-to-Run keys.
+if [[ -z ${MS365_PRODUCT:-} && -r $MS365_PREFIX/pfx/system.reg ]]; then
+  suite=$(LC_ALL=C awk -F '"' '
+    /^\[/ { config = ($1 ~ /^\[Software\\\\Microsoft\\\\Office\\\\ClickToRun\\\\Configuration\]/) }
+    config && $2 == "ProductReleaseIds" { print $4; exit }
+  ' "$MS365_PREFIX/pfx/system.reg")
+  case "$suite" in
+    O365HomePremRetail|O365BusinessRetail|O365ProPlusRetail) export MS365_PRODUCT="$suite" ;;
+  esac
+fi
+
 # Excel reports IOPL error 197 if it cannot load XLLEX.DLL. Fedora's
 # /var/home alias is absent inside some Steam runtimes. Keep both links
 # relative even if an old absolute link resolves on the host.
