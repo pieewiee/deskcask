@@ -388,8 +388,41 @@ int main(void)
     check_pane(wide_day,MEETING);
     CHECK(GetUpdateRect(wide_day,NULL,FALSE) && !GetUpdateRect(wide,NULL,FALSE));
     DestroyWindow(wide);
+    /* Model a disconnected left-hand display. The transparent, non-activating
+     * test window is moved without sending any input to the live desktop. */
+    HWND fg=GetForegroundWindow();
+    int edge=GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int top=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    HWND lost=make(L"rctrl_renwnd32",NULL,-3000,300);
+    CHECK(SetLayeredWindowAttributes(lost,0,0,LWA_ALPHA));
+    CHECK(MoveWindow(lost,edge-1720,top+113,1720,928,FALSE));
+    CHECK(!recover_position(lost,TRUE,0));
+    ShowWindow(lost,SW_SHOWNOACTIVATE);
+    CHECK(!MonitorFromWindow(lost,MONITOR_DEFAULTTONULL));
+    CHECK(recover_position(lost,TRUE,0));
+    CHECK(MonitorFromWindow(lost,MONITOR_DEFAULTTONULL));
+    RECT reachable, after;
+    CHECK(GetWindowRect(lost,&reachable));
+    CHECK(!recover_position(lost,TRUE,0));
+    CHECK(GetWindowRect(lost,&after) && EqualRect(&reachable,&after));
+    MONITORINFO primary={.cbSize=sizeof(primary)};
+    CHECK(GetMonitorInfoW(MonitorFromPoint((POINT){0,0},MONITOR_DEFAULTTOPRIMARY),&primary));
+    CHECK(MoveWindow(lost,primary.rcMonitor.left-100,primary.rcMonitor.top+20,397,300,FALSE));
+    CHECK(GetWindowRect(lost,&reachable) && !recover_position(lost,TRUE,0));
+    CHECK(GetWindowRect(lost,&after) && EqualRect(&reachable,&after));
+    CHECK(MoveWindow(lost,edge-397,top+100,397,300,FALSE));
+    CHECK(!recover_position(lost,FALSE,10000));
+    CHECK(!recover_position(lost,FALSE,10750));
+    CHECK(MoveWindow(lost,edge-397,top+120,397,300,FALSE));
+    CHECK(!recover_position(lost,FALSE,11500));
+    CHECK(!recover_position(lost,FALSE,12250));
+    CHECK(recover_position(lost,FALSE,13000));
+    CHECK(MonitorFromWindow(lost,MONITOR_DEFAULTTONULL));
+    CHECK(GetWindowRect(lost,&after) && after.right-after.left==397 && after.bottom-after.top==300);
+    CHECK(GetForegroundWindow()==fg);
+    DestroyWindow(lost);
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: header, folder box, attachment bar, meeting previews including wide panes, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: RDP window recovery, header, folder box, attachment bar, meeting previews including wide panes, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }

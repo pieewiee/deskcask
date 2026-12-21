@@ -577,6 +577,54 @@ static void cancel_restore(HWND root)
     free(item);
 }
 
+/* After an RDP output switch Wine may still consider an entirely off-screen
+ * Explorer visible and foreground. Negative coordinates alone are valid on
+ * multi-monitor desktops. Only intervene if no real monitor intersects it. */
+struct displaced {
+    HWND window;
+    RECT rect, work;
+    ULONGLONG since, last;
+};
+static struct displaced displaced[8];
+
+static BOOL recover_position(HWND h, BOOL explicit_launch, ULONGLONG now)
+{
+    RECT r;
+    MONITORINFO mi={.cbSize=sizeof(mi)};
+    if (!IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h,&r) || IsRectEmpty(&r) ||
+        MonitorFromRect(&r,MONITOR_DEFAULTTONULL)) return FALSE;
+    HMONITOR monitor=MonitorFromRect(&r,MONITOR_DEFAULTTONEAREST);
+    if (!monitor || !GetMonitorInfoW(monitor,&mi) || IsRectEmpty(&mi.rcWork)) return FALSE;
+
+    if (!explicit_launch) {
+        /* Wait for the new layout to settle. Don't fight a move or follow
+         * a transient placeholder monitor while KDE rebuilds its outputs. */
+        struct displaced *slot=NULL;
+        for (unsigned i=0;i<sizeof displaced/sizeof *displaced;i++) {
+            if (displaced[i].window==h) { slot=&displaced[i]; break; }
+            if (!slot && (!displaced[i].window || now-displaced[i].last>1200)) slot=&displaced[i];
+        }
+        if (!slot) return FALSE;
+        if (slot->window!=h || now-slot->last>1200 || !EqualRect(&slot->rect,&r) ||
+            !EqualRect(&slot->work,&mi.rcWork))
+            *slot=(struct displaced){h,r,mi.rcWork,now,now};
+        slot->last=now;
+        if (now-slot->since<1500) return FALSE;
+        slot->since=now;
+        GUITHREADINFO g={.cbSize=sizeof(g)};
+        DWORD thread=GetWindowThreadProcessId(h,NULL);
+        if (!thread || !GetGUIThreadInfo(thread,&g) || g.hwndMoveSize || g.hwndCapture ||
+            (GetAsyncKeyState(VK_LBUTTON)&0x8000)) return FALSE;
+    }
+
+    int work_width=mi.rcWork.right-mi.rcWork.left, work_height=mi.rcWork.bottom-mi.rcWork.top;
+    int width=min(work_width,r.right-r.left), height=min(work_height,r.bottom-r.top);
+    if (IsZoomed(h)) { width=work_width; height=work_height; }
+    return SetWindowPos(h,NULL,mi.rcWork.left+(work_width-width)/2,mi.rcWork.top+(work_height-height)/2,
+                        width,height,SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|
+                        SWP_ASYNCWINDOWPOS|SWP_SHOWWINDOW);
+}
+
 static BOOL CALLBACK check_header(HWND root, LPARAM scheduled)
 {
     if (!outlook(root) || !IsWindowVisible(root) || IsIconic(root)) return TRUE;
@@ -591,6 +639,7 @@ static BOOL CALLBACK check_header(HWND root, LPARAM scheduled)
         if (draft) check_pane(GetDlgItem(draft,4256),DRAFT);
         return TRUE;
     }
+    if (!scheduled) recover_position(root,FALSE,GetTickCount64());
     if (!IsWindowVisible(grid) || !GetWindowRect(grid,&g)) return TRUE;
     check_pane(ribbon(root),MAIN_RIBBON);
     HWND dialog=message_dialog(root);
@@ -750,13 +799,25 @@ static BOOL CALLBACK find_explorer(HWND h, LPARAM unused)
     return FALSE;
 }
 
+static void restore_for_launch(HWND h)
+{
+    if (IsIconic(h) && ShowWindowAsync(h,SW_RESTORE)) {
+        /* Do not position the minimized icon. Bound the wait for Outlook
+         * to expose the restored coordinates on its own UI thread. */
+        for (int i=0;i<15 && IsIconic(h);i++) Sleep(20);
+    }
+    recover_position(h,TRUE,0);
+}
+
 static int activate(void)
 {
+    pending=NULL;
     EnumWindows(find_explorer,0);
     if (!pending) return 1;
+    restore_for_launch(pending);
     HWND h=GetLastActivePopup(pending);
     if (!h || !IsWindowVisible(h) || IsWindowEnabled(pending)) h=pending;
-    if (IsIconic(h)) ShowWindowAsync(h,SW_RESTORE);
+    if (h!=pending) restore_for_launch(h);
     SetForegroundWindow(h);
     return 0;
 }
