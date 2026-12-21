@@ -1,0 +1,153 @@
+--- a/dlls/ole32/storage32.c
++++ b/dlls/ole32/storage32.c
+@@ -529,11 +529,17 @@
+  * Find and read the element of a storage with the given name.
+  */
+-static DirRef findElement(StorageBaseImpl *storage, DirRef storageEntry,
+-    const OLECHAR *name, DirEntry *data)
++static HRESULT findElement(StorageBaseImpl *storage, DirRef storageEntry,
++    const OLECHAR *name, DirEntry *data, DirRef *result)
+ {
+   DirRef currentEntry;
++  HRESULT hr;
++
++  /* A failed directory read leaves stale links in data. Distinguish it
++   * from a successful search for a name that does not exist. */
++  *result = DIRENTRY_NULL;
+ 
+   /* Read the storage entry to find the root of the tree. */
+-  StorageBaseImpl_ReadDirEntry(storage, storageEntry, data);
++  hr = StorageBaseImpl_ReadDirEntry(storage, storageEntry, data);
++  if (FAILED(hr)) return hr;
+ 
+   currentEntry = data->dirRootEntry;
+@@ -543,5 +549,6 @@
+     LONG cmp;
+ 
+-    StorageBaseImpl_ReadDirEntry(storage, currentEntry, data);
++    hr = StorageBaseImpl_ReadDirEntry(storage, currentEntry, data);
++    if (FAILED(hr)) return hr;
+ 
+     cmp = entryNameCmp(name, data->name);
+@@ -558,5 +565,6 @@
+   }
+ 
+-  return currentEntry;
++  *result = currentEntry;
++  return S_OK;
+ }
+ 
+@@ -576,7 +584,9 @@
+   DirRef childEntry;
+   DirEntry childData;
++  HRESULT hr;
+ 
+   /* Read the storage entry to find the root of the tree. */
+-  StorageBaseImpl_ReadDirEntry(storage, storageEntry, parentData);
++  hr = StorageBaseImpl_ReadDirEntry(storage, storageEntry, parentData);
++  if (FAILED(hr)) return hr;
+ 
+   *parentEntry = storageEntry;
+@@ -589,5 +599,6 @@
+     LONG cmp;
+ 
+-    StorageBaseImpl_ReadDirEntry(storage, childEntry, &childData);
++    hr = StorageBaseImpl_ReadDirEntry(storage, childEntry, &childData);
++    if (FAILED(hr)) return hr;
+ 
+     cmp = entryNameCmp(childName, childData.name);
+@@ -1552,9 +1563,6 @@
+    * Search for the element with the given name
+    */
+-  streamEntryRef = findElement(
+-    This,
+-    This->storageDirEntry,
+-    pwcsName,
+-    &currentEntry);
++  res = findElement(This, This->storageDirEntry, pwcsName, &currentEntry, &streamEntryRef);
++  if (FAILED(res)) return res;
+ 
+   /*
+@@ -1676,9 +1684,6 @@
+   *ppstg = NULL;
+ 
+-  storageEntryRef = findElement(
+-                         This,
+-                         This->storageDirEntry,
+-                         pwcsName,
+-                         &currentEntry);
++  res = findElement(This, This->storageDirEntry, pwcsName, &currentEntry, &storageEntryRef);
++  if (FAILED(res)) return res;
+ 
+   if ( (storageEntryRef!=DIRENTRY_NULL) &&
+@@ -1843,4 +1848,5 @@
+   DirEntry          currentEntry;
+   DirRef            currentEntryRef;
++  HRESULT hr;
+ 
+   TRACE("(%p, %s, %s)\n",
+@@ -1850,8 +1856,6 @@
+     return STG_E_REVERTED;
+ 
+-  currentEntryRef = findElement(This,
+-                                   This->storageDirEntry,
+-                                   pwcsNewName,
+-                                   &currentEntry);
++  hr = findElement(This, This->storageDirEntry, pwcsNewName, &currentEntry, &currentEntryRef);
++  if (FAILED(hr)) return hr;
+ 
+   if (currentEntryRef != DIRENTRY_NULL)
+@@ -1866,8 +1870,6 @@
+    * Search for the old element name
+    */
+-  currentEntryRef = findElement(This,
+-                                   This->storageDirEntry,
+-                                   pwcsOldName,
+-                                   &currentEntry);
++  hr = findElement(This, This->storageDirEntry, pwcsOldName, &currentEntry, &currentEntryRef);
++  if (FAILED(hr)) return hr;
+ 
+   if (currentEntryRef != DIRENTRY_NULL)
+@@ -1881,6 +1883,6 @@
+ 
+     /* Remove the element from its current position in the tree */
+-    removeFromTree(This, This->storageDirEntry,
+-        currentEntryRef);
++    hr = removeFromTree(This, This->storageDirEntry, currentEntryRef);
++    if (FAILED(hr)) return hr;
+ 
+     /* Change the name of the element */
+@@ -1976,8 +1978,6 @@
+   *ppstm = 0;
+ 
+-  currentEntryRef = findElement(This,
+-                                   This->storageDirEntry,
+-                                   pwcsName,
+-                                   &currentEntry);
++  hr = findElement(This, This->storageDirEntry, pwcsName, &currentEntry, &currentEntryRef);
++  if (FAILED(hr)) return hr;
+ 
+   if (currentEntryRef != DIRENTRY_NULL)
+@@ -2159,8 +2159,6 @@
+   }
+ 
+-  currentEntryRef = findElement(This,
+-                                   This->storageDirEntry,
+-                                   pwcsName,
+-                                   &currentEntry);
++  hr = findElement(This, This->storageDirEntry, pwcsName, &currentEntry, &currentEntryRef);
++  if (FAILED(hr)) return hr;
+ 
+   if (currentEntryRef != DIRENTRY_NULL)
+@@ -2585,9 +2583,6 @@
+     return STG_E_ACCESSDENIED;
+ 
+-  entryToDeleteRef = findElement(
+-    This,
+-    This->storageDirEntry,
+-    pwcsName,
+-    &entryToDelete);
++  hr = findElement(This, This->storageDirEntry, pwcsName, &entryToDelete, &entryToDeleteRef);
++  if (FAILED(hr)) return hr;
+ 
+   if ( entryToDeleteRef == DIRENTRY_NULL )

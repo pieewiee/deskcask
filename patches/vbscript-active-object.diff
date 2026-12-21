@@ -1,0 +1,49 @@
+--- a/dlls/vbscript/global.c
++++ b/dlls/vbscript/global.c
+@@ -2348,16 +2348,41 @@
+ 
+     TRACE("%s %s\n", args_cnt ? debugstr_variant(args) : "", args_cnt > 1 ? debugstr_variant(args+1) : "");
+ 
+-    if(args_cnt != 1 || V_VT(args) != VT_BSTR) {
+-        FIXME("unsupported args\n");
+-        return E_NOTIMPL;
+-    }
+-
+     if(This->ctx->safeopt & (INTERFACE_USES_SECURITY_MANAGER|INTERFACESAFE_FOR_UNTRUSTED_DATA)) {
+         WARN("blocked in current safety mode\n");
+         return VB_E_CANNOT_CREATE_OBJ;
+     }
+ 
++    /* GetObject(, "ProgID") attaches to a running object. Never start a
++     * second local server, even when the running object table is empty. */
++    if(args_cnt == 2 && V_VT(args) == VT_ERROR && V_ERROR(args) == DISP_E_PARAMNOTFOUND
++       && V_VT(args + 1) == VT_BSTR) {
++        CLSID clsid;
++
++        hres = CLSIDFromProgID(V_BSTR(args + 1), &clsid);
++        if(SUCCEEDED(hres))
++            hres = GetActiveObject(&clsid, NULL, &obj_unk);
++        if(FAILED(hres))
++            return VB_E_CANNOT_CREATE_OBJ;
++
++        hres = IUnknown_QueryInterface(obj_unk, &IID_IDispatch, (void **)&disp);
++        IUnknown_Release(obj_unk);
++        if(FAILED(hres))
++            return hres;
++        if(res) {
++            V_VT(res) = VT_DISPATCH;
++            V_DISPATCH(res) = disp;
++        }else {
++            IDispatch_Release(disp);
++        }
++        return S_OK;
++    }
++
++    if(args_cnt != 1 || V_VT(args) != VT_BSTR) {
++        FIXME("unsupported args\n");
++        return E_NOTIMPL;
++    }
++
+     hres = CreateBindCtx(0, &bind_ctx);
+     if(FAILED(hres))
+         return hres;

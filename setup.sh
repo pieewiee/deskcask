@@ -5,6 +5,7 @@
 #   ./setup.sh all       Fetch dependencies and build shims and utilities
 #   ./setup.sh wayland   Build the patched Wine libraries with Podman, including winefix
 #   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
+#   ./setup.sh automation  Rebuild VBScript and OLE for Outlook automation
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
@@ -247,6 +248,7 @@ wayland() {
   [ -f "$so.orig" ] || cp -p "$so" "$so.orig"
   install -m755 "$w/src/winewayland.so" "$so"; sha256sum "$so" "$so.orig"
   winefix
+  automation
   onenote
 }
 
@@ -267,6 +269,56 @@ winefix() {  # Reuse the build tree and SDK from the wayland step.
     install -m755 "$B/${f##*/}" "$lib/$f"; sha256sum "$lib/$f" "$lib/$f.orig"
   done
 }
+
+# Rebuild only the two affected modules. Never truncate a mapped DLL.
+automation() {
+  build_automation_dll vbscript global.c vbscript-active-object
+  build_automation_dll ole32 storage32.c ole32-directory-read
+}
+
+build_automation_dll() (
+  set -e
+  local module=$1 file=$2 diff=$3
+  local B=$R/shims/build/wayland/work tmp img dll
+  dll=$R/runner/$GE/files/lib/wine/x86_64-windows/$module.dll
+  [[ -f $B/obj-wine64/Makefile && -f $dll ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
+  upstream
+  grep -qxF "TAG=$GE" "$R/upstream/wayland-fix/build.sh" || exit 1
+  # Use the same spelling of the source path as the generated Makefile.
+  # On Fedora /var/home and /home can refer to the same checkout.
+  local tree
+  tree=$(sed -n 's/^srcdir = //p' "$B/obj-wine64/Makefile" | head -1)
+  [[ $tree -ef $B/proton-ge-custom/wine ]] || { echo "Unexpected Wine source directory" >&2; exit 1; }
+  B=${tree%/proton-ge-custom/wine}
+  tmp=$(mktemp -d "$B/$module.XXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+  mkdir "$tmp/obj"
+  local src=$B/proton-ge-custom/wine/dlls/$module/$file
+  patch --batch --fuzz=0 -s -o "$tmp/$file" "$src" < "$R/patches/$diff.diff"
+  if [[ $module == ole32 ]]; then
+    sed -n '/^static HRESULT findElement(/,/^}/p; /^static HRESULT findTreeParent(/,/^}/p' \
+      "$tmp/$file" > "$tmp/storage-lookup.inc"
+    cp "$R/tests/outlook-storage.c" "$tmp/"
+  fi
+  img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
+  podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" \
+    -v "$tmp/$file:$src:ro" -v "$tmp/obj:$B/obj-wine64/dlls/$module/x86_64-windows" \
+    -e module="$module" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 "$img" bash -ec '
+      if [[ $module == ole32 ]]; then
+        dir=$(dirname "$1")
+        cc -std=c11 -Wall -Werror "$dir/outlook-storage.c" -o "$dir/test-storage"
+        "$dir/test-storage"
+        echo "Storage lookup tests passed"
+      fi
+      make -o Makefile -j4 dlls/$module/x86_64-windows/$module.dll > build-$module.log 2>&1 ||
+        { tail -25 build-$module.log; exit 1; }
+      x86_64-w64-mingw32-strip -o "$1" dlls/$module/x86_64-windows/$module.dll
+    ' bash "$tmp/$module.dll"
+  [[ -f $dll.orig ]] || cp -p "$dll" "$dll.orig"
+  install -m755 "$tmp/$module.dll" "$tmp/ready.dll"
+  mv -f "$tmp/ready.dll" "$dll"
+  sha256sum "$dll" "$dll.orig"
+)
 
 # The other Office apps continue to use the native override from shims/.
 onenote() (
@@ -330,4 +382,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,16p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop) desktop;; all) fetch; shims;; *) sed -n 2,16p "$0";; esac

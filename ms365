@@ -8,6 +8,7 @@ case "${1:-help}" in
   doctor|test|backup|backups|rollback|testing|repair) exec python3 "$R/tools/manage.py" "$@" ;;
   help|-h|--help)
     python3 "$R/tools/manage.py" --help
+    echo "Outlook: outlook-check | outlook-script path/to/script.vbs [arguments...]"
     echo "OneNote: test-text (register and test the word segmenter)"
     echo "Office: install [fixup] | run word|excel|powerpoint|outlook|onenote [file] | status | redraw | kill"
     exit 0 ;;
@@ -70,6 +71,20 @@ outlook_running() {
   done
   return 1
 }
+if [[ ${1:-} == outlook-check || ${1:-} == outlook-script ]]; then
+  if [[ $1 == outlook-check && $# == 1 ]]; then
+    set -- outlook-script "$R/tests/outlook-automation.vbs"
+  fi
+  [[ $1 == outlook-script && -f ${2:-} && ${2,,} == *.vbs ]] || {
+    echo "Use outlook-check or outlook-script path/to/script.vbs [arguments...]" >&2
+    exit 2
+  }
+  outlook_running || { echo "Start Outlook in this prefix before running a script" >&2; exit 1; }
+  script=$(realpath -- "$2")
+  shift 2
+  export PROTON_VERB=runinprefix
+  set -- exec cscript.exe //nologo "Z:${script//\//\\}" "$@"
+fi
 redraw="$R/tools/outlook-redraw.exe"
 if [[ ${1:-} == redraw ]]; then
   [[ -f $redraw ]] || { echo "Run ./setup.sh redraw first" >&2; exit 1; }

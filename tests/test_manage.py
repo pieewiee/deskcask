@@ -81,6 +81,30 @@ class Maintenance(unittest.TestCase):
                 finally:
                     app.terminate()
 
+    def test_outlook_script_requires_running_instance(self):
+        script = self.root / "example folder" / "test file.vbs"
+        script.parent.mkdir()
+        script.touch()
+        pgrep = self.root / "tools/pgrep"
+        pgrep.write_text('#!/bin/sh\nif [ -n "$FAKE_OUTLOOK_PID" ]; then echo "$FAKE_OUTLOOK_PID"; fi\n')
+        pgrep.chmod(0o755)
+        (self.root / "upstream/ms365.sh").write_text(
+            'printf "%s\\n" "$PROTON_VERB" "$@" > "$R/called"\n')
+        self.cli("outlook-script", str(script), fail=True)
+        self.cli("outlook-script", fail=True)
+        self.cli("outlook-script", "./ms365", fail=True)
+        self.assertFalse((self.root / "called").exists())
+        with subprocess.Popen(["sleep", "15"], env={"WINEPREFIX": str(self.prefix / "pfx") + "/"}) as app:
+            try:
+                env = dict(PATH=os.environ["PATH"], FAKE_OUTLOOK_PID=str(app.pid))
+                subprocess.run(["./ms365", "outlook-script", str(script), "a b", "c"],
+                               cwd=self.root, env=env, check=True, timeout=5)
+                self.assertEqual((self.root / "called").read_text().splitlines(),
+                                 ["runinprefix", "exec", "cscript.exe", "//nologo",
+                                  "Z:" + str(script).replace("/", "\\"), "a b", "c"])
+            finally:
+                app.terminate()
+
     def test_onenote_graphics_scope(self):
         # A fake upstream records the launcher environment without starting Wine.
         (self.prefix / ".ms365-classes").write_text("5-base")

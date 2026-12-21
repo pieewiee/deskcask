@@ -20,7 +20,7 @@ Install Bash, Git, Python 3 with venv and pip, curl, tar, xz, unzip, patch, GNU 
 ./ms365 run word
 ```
 
-The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
+The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase, VBScript, OLE32 and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
 
 Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and the launcher link in `~/.local/bin`. The default Office language is German. Set `MS365_LANG=en-us` consistently during installation and use for an English Office installation.
 
@@ -59,6 +59,32 @@ The notebook indexer can crash shortly after opening a notebook when Wine cannot
 ```
 
 The integration test refreshes the registration, activates the class through Wine and checks synthetic text, including German words, combining accents and UTF-16 offsets after an emoji. It does not open a notebook. Check notebook sync and try a search after the index has had time to build.
+
+### Scripting an open Outlook session
+
+Start Outlook and wait for the mailbox window. The check reads the version, verifies access to the default Inbox collection and checks the active Explorer. It does not open individual messages.
+
+```sh
+./ms365 outlook-check
+./ms365 outlook-script /path/to/example.vbs
+```
+
+The launcher runs a trusted local VBScript under 64-bit CScript in this Office prefix. It converts the script path to a Wine path and passes additional arguments unchanged. Supply Windows paths for any file arguments. Scripts have the permissions of your Office session, including permission to change or send mail.
+
+This example reads the unread count and brings the existing window to the front.
+
+```vbscript
+Option Explicit
+Dim ol, inbox
+Set ol = GetObject(, "Outlook.Application")
+Set inbox = ol.GetNamespace("MAPI").GetDefaultFolder(6)
+WScript.Echo inbox.UnReadItemCount
+ol.ActiveExplorer.Activate
+```
+
+Use `GetObject` with the first argument omitted to attach to the running application. Error 429 can occur during startup before Outlook registers with COM. Wait for the mailbox and retry. A fallback to `CreateObject` can trigger a competing Click-to-Run launch and error `0x5-0x0`.
+
+For an existing prepared Wine build tree, run `./setup.sh automation` to rebuild both modules. This adds the missing VBScript overload (error 445) and propagates OLE directory read errors so a failed lookup cannot keep following stale entries. The build tests directory reads with a simulated I/O failure. Restart Outlook after updating OLE32.
 
 ### Outlook startup and exit diagnostics
 
