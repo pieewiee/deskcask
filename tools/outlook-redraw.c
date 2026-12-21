@@ -107,10 +107,10 @@ static BOOL black_box(HWND ui)
 static unsigned checked, repaired, side_checked, side_repaired;
 static unsigned details_checked, details_repaired;
 
-static BOOL black_surface(HWND ui)
+static BOOL black_control(HWND ui, int min_width)
 {
     RECT r;
-    if (!GetClientRect(ui,&r) || r.right<160 || r.bottom<24) return FALSE;
+    if (!GetClientRect(ui,&r) || r.right<min_width || r.bottom<24) return FALSE;
     HDC dc=GetDC(ui);
     if (!dc) return FALSE;
     BOOL black=TRUE;
@@ -122,6 +122,11 @@ static BOOL black_surface(HWND ui)
             }
     ReleaseDC(ui,dc);
     return black;
+}
+
+static BOOL black_surface(HWND ui)
+{
+    return black_control(ui,160);
 }
 
 static HWND message_dialog(HWND root)
@@ -159,8 +164,107 @@ static HWND attachment_bar(HWND dialog)
     return NULL;
 }
 
-/* Only the reading pane's Word view has this path from the mail grid.
- * NUIScrollbar exposes the position through SBM_GETSCROLLINFO, including
+/* Both inline replies and pop-out drafts have a Send button in their
+ * message dialog. The reading pane may remain alive behind a reply. */
+static BOOL composing(HWND dialog)
+{
+    HWND send=dialog ? GetDlgItem(dialog,4256) : NULL;
+    WCHAR name[32];
+    return send && IsWindowVisible(send) && GetClassNameW(send,name,32) &&
+           !lstrcmpiW(name,L"Button");
+}
+
+/* A pop-out has no OutlookGrid. Its address field usually has focus
+ * during startup, so a focused Word editor cannot identify it yet. */
+static HWND draft_dialog(HWND root)
+{
+    HWND frame=NULL;
+    while ((frame=FindWindowExW(root,frame,L"AfxWndW",NULL))) {
+        if (!IsWindowVisible(frame)) continue;
+        HWND view=FindWindowExW(frame,NULL,L"AfxWndW",NULL);
+        HWND dialog=view ? FindWindowExW(view,NULL,L"#32770",NULL) : NULL;
+        if (composing(dialog)) return dialog;
+    }
+    return NULL;
+}
+
+/* Probe only the Send button. If it is black, repaint the header controls
+ * separately and request a small present in Word. A full invalidation of
+ * the Inspector can stall both Word surfaces. */
+static void refresh_draft(HWND send)
+{
+    HWND dialog=GetParent(send), child=NULL;
+    if (!composing(dialog)) return;
+    HWND frame=FindWindowExW(dialog,NULL,L"AfxWndA",NULL);
+    while ((child=FindWindowExW(dialog,child,NULL,NULL))) {
+        if (child!=frame && IsWindowVisible(child))
+            RedrawWindow(child,NULL,NULL,RDW_NOCHILDREN|RDW_INVALIDATE|RDW_ERASE);
+    }
+    HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
+    HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
+    RECT corner={1,1,3,3};
+    if (body && IsWindowVisible(body))
+        RedrawWindow(body,&corner,NULL,RDW_NOCHILDREN|RDW_INVALIDATE);
+}
+
+static BOOL compose_body(HWND body)
+{
+    WCHAR name[32];
+    if (!GetClassNameW(body,name,32) || lstrcmpW(name,L"_WwG")) return FALSE;
+    HWND word=GetParent(body);
+    if (!GetClassNameW(word,name,32) || lstrcmpW(name,L"_WwB")) return FALSE;
+    HWND frame=GetParent(word);
+    if (!GetClassNameW(frame,name,32) || lstrcmpW(name,L"AfxWndA")) return FALSE;
+    return composing(GetParent(frame));
+}
+
+/* The X11 copy can show the previous Direct2D frame until the next caret
+ * blink. Request one small paint after movement settles. No input hook,
+ * text inspection, synchronous painting or full editor invalidation. */
+struct caret_state {
+    HWND body;
+    POINT point;
+    BOOL pending;
+};
+static struct caret_state caret;
+
+static BOOL follow_caret(HWND body, POINT pt)
+{
+    if (body!=caret.body) {
+        caret=(struct caret_state){.body=body,.point=pt};
+        return FALSE;
+    }
+    if (!body) return FALSE;
+    if (pt.x!=caret.point.x || pt.y!=caret.point.y) {
+        caret.point=pt;
+        caret.pending=TRUE;
+        return FALSE;
+    }
+    if (!caret.pending) return FALSE;
+    caret.pending=FALSE;
+    RECT rect;
+    if (!GetClientRect(body,&rect) || !PtInRect(&rect,pt) ||
+        !IsWindowVisible(body) || !compose_body(body)) return FALSE;
+    RECT dirty={pt.x,pt.y,pt.x+2,pt.y+2};
+    return RedrawWindow(body,&dirty,NULL,RDW_NOCHILDREN|RDW_INVALIDATE);
+}
+
+static void check_caret(void)
+{
+    GUITHREADINFO g={.cbSize=sizeof(g)};
+    HWND root=GetForegroundWindow();
+    DWORD pid;
+    DWORD thread=root ? GetWindowThreadProcessId(root,&pid) : 0;
+    if (!thread || pid!=target || !GetGUIThreadInfo(thread,&g) ||
+        g.hwndActive!=root || !g.hwndCaret || g.hwndFocus!=g.hwndCaret ||
+        g.hwndCapture || g.hwndMoveSize || IsIconic(root)) {
+        caret=(struct caret_state){0};
+        return;
+    }
+    follow_caret(g.hwndCaret,(POINT){g.rcCaret.left,g.rcCaret.top});
+}
+
+/* NUIScrollbar exposes the position through SBM_GETSCROLLINFO, including
  * when scrolling with keys or dragging the thumb. No input hook needed. */
 struct reader {
     HWND root, body, bar;
@@ -171,7 +275,8 @@ static struct reader reader;
 
 static void track_reader(HWND root, HWND dialog)
 {
-    HWND frame=dialog ? FindWindowExW(dialog,NULL,L"AfxWndA",NULL) : NULL;
+    HWND frame=dialog && IsWindowVisible(dialog) && !composing(dialog) ?
+        FindWindowExW(dialog,NULL,L"AfxWndA",NULL) : NULL;
     HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
     HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
     HWND bar=word ? FindWindowExW(word,NULL,L"NUIScrollbar",NULL) : NULL;
@@ -236,7 +341,7 @@ static BOOL refresh_hover(HWND ui)
     return TRUE;
 }
 
-enum { HEADER, RAIL, FOLDERS, ATTACHMENT, MEETING, RIBBON, MAIN_RIBBON };
+enum { HEADER, RAIL, FOLDERS, ATTACHMENT, MEETING, DRAFT, RIBBON, MAIN_RIBBON };
 struct limit { HWND ui; unsigned attempts; ULONGLONG resume; };
 static struct limit limits[32];
 
@@ -261,6 +366,9 @@ static void check_pane(HWND ui, int kind)
         black=black_band(dc,r.right,r.bottom);
         ReleaseDC(ui,dc);
         checked++;
+    } else if (kind==DRAFT) {
+        black=black_control(ui,32);
+        details_checked++;
     } else if (kind==MEETING) {
         /* Calendar grid lines are black too. Require a solid rectangle. */
         black=black_surface(ui) || black_box(ui);
@@ -282,6 +390,9 @@ static void check_pane(HWND ui, int kind)
      * controls. A second black sample can require a NetUI hover update. */
     if (kind==ATTACHMENT) {
         if (!refresh_hover(ui)) return;
+        details_repaired++;
+    } else if (kind==DRAFT) {
+        refresh_draft(ui);
         details_repaired++;
     } else if (kind==MEETING) {
         /* WM_PAINT alone leaves a black DayViewWnd under Wine. */
@@ -371,8 +482,10 @@ static BOOL CALLBACK check_header(HWND root, LPARAM unused)
     HWND grid=FindWindowExW(root,NULL,L"OutlookGrid",NULL);
     RECT g,r;
     if (!grid) {
-        /* Never invalidate the entire Inspector under a focused editor. */
-        check_pane(ribbon(root), check_editor(root) ? MAIN_RIBBON : RIBBON);
+        HWND draft=draft_dialog(root);
+        BOOL editing=check_editor(root);
+        check_pane(ribbon(root), (draft || editing) ? MAIN_RIBBON : RIBBON);
+        if (draft) check_pane(GetDlgItem(draft,4256),DRAFT);
         return TRUE;
     }
     if (!IsWindowVisible(grid) || !GetWindowRect(grid,&g)) return TRUE;
@@ -408,7 +521,7 @@ static void schedule(HWND h)
     for (unsigned i = 0; i < sizeof limits / sizeof *limits; ++i)
         if (limits[i].ui && GetAncestor(limits[i].ui, GA_ROOT) == h)
             limits[i] = (struct limit){0};
-    timer = SetTimer(NULL, 0, 300, NULL);
+    timer = SetTimer(NULL, 0, FindWindowExW(h,NULL,L"OutlookGrid",NULL) ? 300 : 100, NULL);
 }
 
 static void check_restore(void)
@@ -562,7 +675,8 @@ int main(int argc, char **argv)
                              WINEVENT_OUTOFCONTEXT)) return 6;
     UINT_PTR probe = SetTimer(NULL, 0, 750, NULL);
     UINT_PTR scroll = SetTimer(NULL, 0, 80, NULL);
-    if (!probe || !scroll) return 7;
+    UINT_PTR typing = SetTimer(NULL, 0, 20, NULL);
+    if (!probe || !scroll || !typing) return 7;
     probe_headers();
     MSG msg;
     while (MsgWaitForMultipleObjects(1, &process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
@@ -570,6 +684,10 @@ int main(int argc, char **argv)
             if (msg.message == WM_QUIT) return 0;
             if (msg.message == WM_TIMER && preview_timer && msg.wParam == preview_timer) {
                 check_new_preview();
+                continue;
+            }
+            if (msg.message == WM_TIMER && msg.wParam == typing) {
+                check_caret();
                 continue;
             }
             if (msg.message == WM_TIMER && msg.wParam == scroll) {
