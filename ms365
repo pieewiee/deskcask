@@ -218,6 +218,20 @@ if [ "${1:-}" = run ] && [ -f "$MS365_HOME/prefix/pfx/system.reg" ] && [ "$(cat 
     echo "$CLASSES_REV" > "$MS365_HOME/prefix/.ms365-classes"
 fi
 
+# DXVK can leave the audience looking at the poster while the media clock runs.
+# Keep Presenter View accelerated and respect an existing slide show preference.
+if [[ $1 == run && ${2:-} == powerpoint && $MS365_PPT_VIDEO == 1 &&
+      -f $GE/files/lib/wine/x86_64-windows/evr.dll.orig &&
+      -f $MS365_PREFIX/pfx/system.reg && ! -e $MS365_PREFIX/.ms365-ppt-video ]]; then
+  key='HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow'
+  if "$R/ms365" exec reg query "$key" /v DisableHardwareAcceleration >/dev/null 2>&1 ||
+     "$R/ms365" exec reg add "$key" /v DisableHardwareAcceleration /t REG_DWORD /d 1 </dev/null >/dev/null; then
+    touch "$MS365_PREFIX/.ms365-ppt-video"
+  else
+    echo "Could not set the PowerPoint slide show renderer. Will retry on next launch." >&2
+  fi
+fi
+
 # Install only in this prefix, on demand. Leave other Wine profiles untouched.
 if [[ ${1:-} == test-text || ( ${1:-} == run && ${2:-} == onenote && -f $R/shims/ms365text.dll ) ]]; then
   system32=$MS365_PREFIX/pfx/drive_c/windows/system32

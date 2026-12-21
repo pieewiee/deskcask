@@ -1,0 +1,48 @@
+--- a/dlls/evr/presenter.c
++++ b/dlls/evr/presenter.c
+@@ -111,6 +111,7 @@
+     LONGLONG frame_time_threshold;
+     UINT reset_token;
+     HWND video_window;
++    BOOL offscreen;
+     MFVideoNormalizedRect src_rect;
+     RECT dst_rect;
+     DWORD rendering_prefs;
+@@ -616,7 +617,7 @@
+     HWND window;
+     HRESULT hr;
+ 
+-    if (presenter->swapchain || (presenter->flags & PRESENTER_CURRENT_IMAGE_REQUESTED)
++    if (presenter->offscreen || presenter->swapchain || (presenter->flags & PRESENTER_CURRENT_IMAGE_REQUESTED)
+             || presenter->native_size.cx <= 0 || presenter->native_size.cy <= 0)
+         return;
+ 
+@@ -1625,7 +1626,7 @@
+         if (presenter->swapchain)
+             IDirect3DSwapChain9_Release(presenter->swapchain);
+         presenter->video_window = window;
+-        if (presenter->native_size.cx > 0 && presenter->native_size.cy > 0)
++        if (!presenter->offscreen && presenter->native_size.cx > 0 && presenter->native_size.cy > 0)
+             hr = video_presenter_create_swapchain(presenter);
+     }
+     LeaveCriticalSection(&presenter->cs);
+@@ -2351,6 +2352,7 @@
+ HRESULT evr_presenter_create(IUnknown *outer, void **out)
+ {
+     struct video_presenter *object;
++    WCHAR enabled[2];
+     HRESULT hr;
+ 
+     *out = NULL;
+@@ -2376,6 +2378,11 @@
+     object->src_rect.right = object->src_rect.bottom = 1.0f;
+     object->ar_mode = MFVideoARMode_PreservePicture | MFVideoARMode_PreservePixel;
+     object->allocator_capacity = 8;
++    /* PowerPoint composites its own video. A fallback swapchain would paint
++     * decoded frames directly over the slide or the entire Presenter View. */
++    object->offscreen = GetModuleHandleW(L"POWERPNT.EXE") &&
++            GetEnvironmentVariableW(L"MS365_PPT_VIDEO", enabled, ARRAY_SIZE(enabled)) == 1 &&
++            enabled[0] == '1';
+     InitializeCriticalSection(&object->cs);
+ 
+     if (FAILED(hr = DXVA2CreateDirect3DDeviceManager9(&object->reset_token, &object->device_manager)))

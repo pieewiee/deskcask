@@ -66,7 +66,13 @@ Run `./setup.sh powerpoint` on an existing installation, then restart PowerPoint
 
 If a video briefly flashes and returns to its poster, Wine's Media Foundation mixer may be receiving a new frame while it is still processing the previous one. The patched `mf.dll` keeps one outstanding request per PowerPoint video sink and retries a refused frame when the sink asks for more input. Audio sinks and other applications retain their normal behavior. The presentation and embedded media stay unchanged.
 
-On an existing build, close Office, run `./setup.sh powerpoint-video` and restart PowerPoint. New builds include this step in `./setup.sh wayland`. To compare behavior, exit PowerPoint fully and launch it with `MS365_PPT_VIDEO=0 ./ms365 run powerpoint`. Check playback from the preceding slide, then go back and repeat the transition several times.
+With two monitors, Wine's default video presenter can choose the foreground window when the decoder has no display target. Its frames then alternate with PowerPoint's own output across the entire Presenter View. The patched `evr.dll` keeps those frames offscreen so PowerPoint controls both windows.
+
+On an existing build, close Office, run `./setup.sh powerpoint-video` and restart PowerPoint. New builds include this step in `./setup.sh wayland`. On the first enabled launch with the patched renderer, the launcher sets `DisableHardwareAcceleration=1` under `HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow` if absent. This prevents a frozen poster during playback on the audience display. Office-wide graphics preferences stay unchanged. Software rendering can increase CPU usage.
+
+Test by advancing from the preceding slide with Presenter View enabled. Check for actual motion on the audience screen and a stable preview and notes on the presenter screen. The preview may display a still while the audience sees the video. A running playback timer alone does not confirm visible motion.
+
+For comparison, fully exit PowerPoint and run `MS365_PPT_VIDEO=0 ./ms365 run powerpoint` to skip both Wine fixes and first-run configuration. This preserves existing settings. To re-enable accelerated slide shows, use PowerPoint's advanced display options or run `./ms365 exec reg add 'HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow' /v DisableHardwareAcceleration /t REG_DWORD /d 0 /f` with PowerPoint closed.
 
 ### OneNote rendering
 

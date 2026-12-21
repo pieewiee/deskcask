@@ -9,7 +9,7 @@
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
-#   ./setup.sh powerpoint-video  Rebuild Wine Media Foundation for embedded video
+#   ./setup.sh powerpoint-video  Rebuild Media Foundation and the video renderer
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
@@ -291,6 +291,7 @@ automation() {
 
 powerpoint_video() {
   build_wine_dll mf session.c mf-powerpoint-video
+  build_wine_dll evr presenter.c evr-powerpoint-video
 }
 
 # Rebuild one module in isolation. Never truncate a mapped DLL.

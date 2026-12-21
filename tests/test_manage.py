@@ -186,6 +186,33 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(launch("run", "word"), "unset")
         self.assertEqual(launch("exec", "reg.exe"), "unset")
 
+    def test_powerpoint_slideshow_default(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        ge = subprocess.check_output(["bash", "-c", 'source versions.env; echo "$GE"'],
+                                     cwd=self.root, text=True).strip()
+        backup = self.root / "runner" / ge / "files/lib/wine/x86_64-windows/evr.dll.orig"
+        backup.parent.mkdir(parents=True)
+        backup.touch()
+        (self.root / "upstream/ms365.sh").write_text(
+            'if [[ $1 == exec ]]; then echo "$*" >> "$R/log"; fi\n'
+            'if [[ ${3:-} == query ]]; then test -f "$R/existing"; fi\n')
+        log = self.root / "log"
+        self.cli("run", "word")
+        subprocess.run(["./ms365", "run", "powerpoint"], cwd=self.root, check=True,
+                       env=dict(PATH=os.environ["PATH"], MS365_PPT_VIDEO="0"))
+        self.assertFalse(log.exists())
+        self.cli("open", "powerpoint")
+        self.cli("run", "powerpoint")
+        key = r"HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow"
+        query = f"exec reg query {key} /v DisableHardwareAcceleration"
+        self.assertEqual(log.read_text().splitlines(), [
+            query, f"exec reg add {key} /v DisableHardwareAcceleration /t REG_DWORD /d 1"])
+        (self.prefix / ".ms365-ppt-video").unlink()
+        (self.root / "existing").touch()
+        log.unlink()
+        self.cli("run", "powerpoint")
+        self.assertEqual(log.read_text().splitlines(), [query])
+
     def test_powerpoint_sensor_search_path(self):
         (self.prefix / ".ms365-classes").write_text("5-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$WINEPATH"\n')
