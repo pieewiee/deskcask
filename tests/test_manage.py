@@ -155,6 +155,29 @@ class Maintenance(unittest.TestCase):
             finally:
                 app.terminate()
 
+    def test_powerpoint_sensor_search_path(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text('echo "$WINEPATH"\n')
+        dll = self.root / "shims/powerpoint/mfsensorgroup.dll"
+        deck = self.root / "Slide show.ppsx"
+        deck.touch()
+        existing = r"C:\Tools"
+
+        def launch(*args, **options):
+            env = dict(PATH=os.environ["PATH"], WINEPATH=existing, **options)
+            return subprocess.check_output(["./ms365", *args], env=env,
+                                           cwd=self.root, text=True).strip()
+
+        self.assertEqual(launch("run", "powerpoint"), existing)
+        dll.parent.mkdir(parents=True)
+        dll.touch()
+        expected = existing + ";Z:" + str(dll.parent).replace("/", "\\")
+        self.assertEqual(launch("run", "powerpoint"), expected)
+        self.assertEqual(launch("open", "powerpoint", str(deck)), expected)
+        self.assertEqual(launch("run", "powerpoint", MS365_PPT_SENSOR_FIX="0"), existing)
+        self.assertEqual(launch("run", "word"), existing)
+        self.assertEqual(launch("exec", "reg.exe"), existing)
+
     def test_onenote_graphics_scope(self):
         # A fake upstream records the launcher environment without starting Wine.
         (self.prefix / ".ms365-classes").write_text("5-base")

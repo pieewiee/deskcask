@@ -30,6 +30,7 @@
 !/tools/ms365-mime.xml
 !/tools/umu-run
 !/tools/wintool.c
+!/tools/powerpoint-sensor.c
 !/tools/word-segmenter.cpp
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c

@@ -70,6 +70,12 @@ export MS365_HOST_DRIVERS=1 MS365_MESA=/nonexistent     # Fedora: pressure-vesse
 if [[ ${1:-} == run && ${2:-} == outlook ]]; then
   export MS365_OUTLOOK_SHADER_CACHE="${MS365_OUTLOOK_SHADER_CACHE:-1}"
 fi
+# Presenter View tries to monitor camera activity. Let PowerPoint find
+# the fallback after the system DLLs, without installing it in system32.
+if [[ $1 == run && ${2:-} == powerpoint && ${MS365_PPT_SENSOR_FIX:-1} == 1 &&
+      -f $R/shims/powerpoint/mfsensorgroup.dll ]]; then
+  export WINEPATH="${WINEPATH:+$WINEPATH;}Z:${R//\//\\}\\shims\\powerpoint"
+fi
 # OneNote needs the extra Direct2D effects. Its overlapping navigation surfaces
 # require the patched Wayland driver when a Wayland display is available.
 if [[ ${1:-} == run && ${2:-} == onenote && ${MS365_ONENOTE_FIX:-1} == 1 &&

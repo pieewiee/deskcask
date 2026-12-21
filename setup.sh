@@ -8,6 +8,7 @@
 #   ./setup.sh automation  Rebuild VBScript and OLE for Outlook automation
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
+#   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
@@ -201,6 +202,15 @@ redraw() (
   mv -f "$R/tools/outlook-redraw.new.exe" "$R/tools/outlook-redraw.exe"
 )
 
+powerpoint() (
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  local dir="$R/shims/powerpoint"
+  mkdir -p "$dir"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -s -shared \
+    -o "$dir/mfsensorgroup.new.dll" "$R/tools/powerpoint-sensor.c"
+  mv -f "$dir/mfsensorgroup.new.dll" "$dir/mfsensorgroup.dll"
+)
+
 build_text() (
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
   local flags=(-target x86_64-windows-gnu -O2 -Wall -std=c++17 -fno-exceptions -fno-rtti -nostdlib++ -s)
@@ -232,6 +242,7 @@ shims() {
   done
   "$zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/wintool.exe" "$R/tools/wintool.c" -lgdi32; rm -f "$R"/tools/*.pdb
   redraw
+  powerpoint
   build_text
   rm -f "$R"/shims/*.pdb "$R"/shims/*.lib; ls -la "$R"/shims/*.dll
 }
@@ -404,4 +415,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,16p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,16p "$0";; esac

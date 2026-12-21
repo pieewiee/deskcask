@@ -54,6 +54,12 @@ The launcher runs a second Office app in the existing prefix while retaining DXV
 
 If Excel reports “IOPL not enabled” when opening a workbook, check that the installed language folder under `Office16` contains `XLLEX.DLL`. On startup the launcher repairs the links to this file in `Office16` and the matching Data Model resources folder. Relative links work even when Proton cannot see a host path such as `/var/home`. Existing DLL files are preserved.
 
+### PowerPoint Presenter View
+
+On a dual-monitor desktop, starting a slide show from the editor can pause or exit with status 126. PowerPoint repeatedly tries to load the optional camera activity monitor from `mfsensorgroup.dll`. The launcher adds a PowerPoint-only fallback to the Wine search path. It reports camera activity monitoring as unsupported so Presenter View can continue. It does not provide camera support.
+
+Run `./setup.sh powerpoint` on an existing installation, then restart PowerPoint. New installations include the fallback in `./setup.sh all`. To compare behavior, close PowerPoint and run `MS365_PPT_SENSOR_FIX=0 ./ms365 run powerpoint`.
+
 ### OneNote rendering
 
 A blank OneNote window with only the search field visible can occur when Wine fails to initialize Direct2D effects. The OneNote build adds Wine's Atlas, Tile and 3D Transform registrations, supports clearing effect inputs, and handles blend nodes that need no draw information. These registrations do not implement every Direct2D operation.

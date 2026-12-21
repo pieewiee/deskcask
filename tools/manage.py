@@ -44,6 +44,7 @@ def doctor():
                  f"runner/{v['GE']}/protonfixes/files/bin/winetricks",
                  "shims/d2d1.dll", "shims/ole32.dll", "shims/sppc.dll", "shims/ms365uia.dll",
                  "shims/ms365text.dll", "tools/word-segmenter-test.exe",
+                 "shims/powerpoint/mfsensorgroup.dll",
                  "tools/outlook-redraw.exe", "data/prefix/pfx/system.reg"):
         if not (ROOT / item).is_file():
             problems.append(f"Missing {item}")
