@@ -12,15 +12,28 @@ SOCKET = ROOT / 'data/.outlook-pdf.sock'
 CACHE = ROOT / 'data/prefix/drive_c/users/steamuser/AppData/Local/Microsoft/Windows/INetCache/Content.Outlook'
 
 
-def attachment(uri, cache=CACHE):
+def local_pdf(uri):
+    """Decode the path for matching, keeping the original URI for transport."""
+    if uri[:5].lower() != 'file:':
+        return None
     from urllib.parse import urlsplit, unquote
     try:
         parts = urlsplit(uri)
         if parts.scheme != 'file' or parts.netloc or parts.query or parts.fragment:
             return None
         file = Path(unquote(parts.path, errors='strict'))
-        if not file.is_absolute() or file.suffix.lower() != '.pdf' or '..' in file.parts:
+        if not file.is_absolute() or file.suffix.lower() != '.pdf' or '..' in file.parts or '\0' in str(file):
             return None
+        return file
+    except ValueError:
+        return None
+
+
+def attachment(uri, cache=CACHE):
+    file = local_pdf(uri)
+    if file is None:
+        return None
+    try:
         # Only regular files in an immediate subdirectory of this prefix's cache.
         if file.parent.parent.resolve(strict=True) != cache.resolve(strict=True):
             return None
@@ -38,7 +51,8 @@ def attachment(uri, cache=CACHE):
 
 
 def forward(uri):
-    if uri.startswith('file:') and 'Content.Outlook/' in uri and uri.lower().endswith('.pdf'):
+    file = local_pdf(uri)
+    if file is not None and file.parent.parent.name == CACHE.name:
         import socket
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:

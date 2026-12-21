@@ -47,6 +47,29 @@ class Attachment(unittest.TestCase):
                 pdf.forward(uri)
                 launch.assert_called_with('xdg-open', 'xdg-open', uri)
 
+    def test_forward_encoded_attachment(self):
+        original = self.file.as_uri()
+        for uri in (original.replace('.PDF', '%2EPD%46'),
+                    original.replace('Content.Outlook', 'Content%2EOutlook'),
+                    original.replace('file:', 'FILE:')):
+            with self.subTest(uri=uri), patch('socket.socket') as sock, patch.object(os, 'execlp') as launch:
+                self.assertEqual(pdf.attachment(uri, self.cache), self.file)
+                client = sock.return_value.__enter__.return_value
+                client.recv.return_value = b'1'
+                pdf.forward(uri)
+                client.sendall.assert_called_once_with(os.fsencode(uri))
+                launch.assert_not_called()
+
+    def test_skip_non_attachments_without_contacting_broker(self):
+        with patch('socket.socket') as sock, patch.object(os, 'execlp') as launch:
+            for uri in (self.file.as_uri().replace('.PDF', '%252Epdf'),
+                        self.file.as_uri() + '?value=.pdf', self.file.as_uri() + '#x.pdf',
+                        'file://server/Content.Outlook/test/a.pdf', 'file:///Content.Outlook/test/%FF.pdf',
+                        'file:///OtherContent.Outlook/test/a.pdf'):
+                pdf.forward(uri)
+                launch.assert_called_with('xdg-open', 'xdg-open', uri)
+            sock.assert_not_called()
+
     def test_edge_uses_a_private_copy_after_outlook_removes_source(self):
         with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)), \
                 patch('subprocess.Popen') as popen, patch('threading.Thread'):

@@ -63,8 +63,10 @@ static HWND list_header(HWND root)
 static BOOL black_box(HWND ui)
 {
     RECT r;
+    /* A meeting preview can span a wide monitor. Keep the same maximum
+     * sampling area as the original 1600 by 8192 sidebar limit. */
     if (!GetClientRect(ui,&r) || r.right<24 || r.bottom<80 ||
-        r.right>1600 || r.bottom>8192) return FALSE;
+        r.right>8192 || r.bottom>8192 || r.right*r.bottom>1600*8192) return FALSE;
     HDC dc=GetDC(ui);
     if (!dc) return FALSE;
     int width=r.right/5, height=r.bottom/5;
@@ -318,6 +320,12 @@ static BOOL refresh_scroll(void)
     reader.ready=TRUE;
     if (!moved || GetAncestor(reader.body,GA_ROOT)!=reader.root ||
         GetParent(reader.body)!=GetParent(reader.bar)) return FALSE;
+    /* Outlook can reuse the reader for a reply between discovery passes.
+     * Leave the editor's paint scheduling to the typing helper. */
+    if (compose_body(reader.body)) {
+        reader=(struct reader){0};
+        return FALSE;
+    }
     return RedrawWindow(reader.body,NULL,NULL,RDW_NOCHILDREN|RDW_INVALIDATE);
 }
 

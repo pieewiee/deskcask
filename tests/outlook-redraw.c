@@ -240,6 +240,10 @@ int main(void)
     HWND send=make(L"Button",dialog,0,45);
     SetWindowLongPtrW(send,GWLP_ID,4256);
     CHECK(compose_body(body));
+    /* A scroll tick can arrive before the next reader discovery pass. */
+    ValidateRect(body,NULL);
+    position+=10;
+    CHECK(!refresh_scroll() && !GetUpdateRect(body,NULL,FALSE));
     track_reader(root,dialog);
     CHECK(!reader.bar && !refresh_scroll());
     ValidateRect(body,NULL);
@@ -365,8 +369,27 @@ int main(void)
     check_header(popup,0);
     CHECK(!GetUpdateRect(field,NULL,FALSE) && !GetUpdateRect(pagebody,NULL,FALSE));
     DestroyWindow(popup);
+    /* A wide reading pane can show a partial block beyond pixel 1600. */
+    HWND wide=make(L"rctrl_renwnd32",NULL,-3000,158);
+    CHECK(SetLayeredWindowAttributes(wide,0,0,LWA_ALPHA));
+    CHECK(MoveWindow(wide,-3000,-3000,2680,158,FALSE));
+    HWND wide_day=make(L"DayViewWnd",wide,0,158);
+    CHECK(MoveWindow(wide_day,0,0,2680,158,FALSE));
+    ShowWindow(wide,SW_SHOWNOACTIVATE);
+    RECT area={0,0,2680,158}, gridline={0,65,2680,66}, right_block={2420,80,2540,123};
+    dc=GetDC(wide_day);
+    CHECK(FillRect(dc,&area,dark));
+    CHECK(FillRect(dc,&gridline,GetStockObject(BLACK_BRUSH)));
+    CHECK(!black_box(wide_day));
+    CHECK(FillRect(dc,&right_block,GetStockObject(BLACK_BRUSH)));
+    ReleaseDC(wide_day,dc);
+    CHECK(!black_surface(wide_day));
+    CHECK(RedrawWindow(wide,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+    check_pane(wide_day,MEETING);
+    CHECK(GetUpdateRect(wide_day,NULL,FALSE) && !GetUpdateRect(wide,NULL,FALSE));
+    DestroyWindow(wide);
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: header, folder box, attachment bar, meeting preview, scroll reversals, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: header, folder box, attachment bar, meeting previews including wide panes, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }
