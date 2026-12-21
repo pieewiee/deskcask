@@ -6,8 +6,6 @@
 
 static DWORD target;
 static HWND pending;
-static UINT_PTR timer;
-static unsigned restore_pass;
 static unsigned paints;
 
 static BOOL outlook(HWND h)
@@ -129,12 +127,23 @@ static BOOL black_surface(HWND ui)
     return black_control(ui,160);
 }
 
+/* Outlook caches hidden views alongside the current message. Walk the
+ * visible branch even when an older sibling comes first in the Z order. */
+static HWND visible_child(HWND parent, const WCHAR *name)
+{
+    HWND child=NULL;
+    if (!parent) return NULL;
+    while ((child=FindWindowExW(parent,child,name,NULL)))
+        if (IsWindowVisible(child)) return child;
+    return NULL;
+}
+
 static HWND message_dialog(HWND root)
 {
-    HWND pane=FindWindowExW(root,NULL,L"rctrl_renwnd32",NULL);
-    HWND frame=pane ? FindWindowExW(pane,NULL,L"AfxWndW",NULL) : NULL;
-    HWND view=frame ? FindWindowExW(frame,NULL,L"AfxWndW",NULL) : NULL;
-    return view ? FindWindowExW(view,NULL,L"#32770",NULL) : NULL;
+    HWND pane=visible_child(root,L"rctrl_renwnd32");
+    HWND frame=visible_child(pane,L"AfxWndW");
+    HWND view=visible_child(frame,L"AfxWndW");
+    return visible_child(view,L"#32770");
 }
 
 /* The calendar preview in a meeting request is a separate control.
@@ -144,8 +153,8 @@ static HWND meeting_preview(HWND dialog)
     HWND frame=NULL;
     if (!dialog) return NULL;
     while ((frame=FindWindowExW(dialog,frame,L"AfxWndW",NULL))) {
-        HWND day=FindWindowExW(frame,NULL,L"DayViewWnd",NULL);
-        if (day && IsWindowVisible(day)) return day;
+        HWND day=visible_child(frame,L"DayViewWnd");
+        if (day) return day;
     }
     return NULL;
 }
@@ -155,10 +164,10 @@ static HWND attachment_bar(HWND dialog)
     if (!dialog) return NULL;
     HWND bar=NULL;
     while ((bar=FindWindowExW(dialog,bar,L"rctrl_renwnd32",NULL))) {
-        HWND host=FindWindowExW(bar,NULL,L"NetUINativeHWNDHost",NULL);
-        HWND ui=host ? FindWindowExW(host,NULL,L"NetUIHWND",NULL) : NULL;
+        HWND host=visible_child(bar,L"NetUINativeHWNDHost");
+        HWND ui=visible_child(host,L"NetUIHWND");
         RECT r;
-        if (ui && IsWindowVisible(ui) && GetClientRect(ui,&r) && r.right>=160 &&
+        if (ui && GetClientRect(ui,&r) && r.right>=160 &&
             r.bottom>=24 && r.bottom<=220) return ui;
     }
     return NULL;
@@ -181,8 +190,8 @@ static HWND draft_dialog(HWND root)
     HWND frame=NULL;
     while ((frame=FindWindowExW(root,frame,L"AfxWndW",NULL))) {
         if (!IsWindowVisible(frame)) continue;
-        HWND view=FindWindowExW(frame,NULL,L"AfxWndW",NULL);
-        HWND dialog=view ? FindWindowExW(view,NULL,L"#32770",NULL) : NULL;
+        HWND view=visible_child(frame,L"AfxWndW");
+        HWND dialog=visible_child(view,L"#32770");
         if (composing(dialog)) return dialog;
     }
     return NULL;
@@ -195,15 +204,15 @@ static void refresh_draft(HWND send)
 {
     HWND dialog=GetParent(send), child=NULL;
     if (!composing(dialog)) return;
-    HWND frame=FindWindowExW(dialog,NULL,L"AfxWndA",NULL);
+    HWND frame=visible_child(dialog,L"AfxWndA");
     while ((child=FindWindowExW(dialog,child,NULL,NULL))) {
         if (child!=frame && IsWindowVisible(child))
             RedrawWindow(child,NULL,NULL,RDW_NOCHILDREN|RDW_INVALIDATE|RDW_ERASE);
     }
-    HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
-    HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
+    HWND word=visible_child(frame,L"_WwB");
+    HWND body=visible_child(word,L"_WwG");
     RECT corner={1,1,3,3};
-    if (body && IsWindowVisible(body))
+    if (body)
         RedrawWindow(body,&corner,NULL,RDW_NOCHILDREN|RDW_INVALIDATE);
 }
 
@@ -276,11 +285,11 @@ static struct reader reader;
 static void track_reader(HWND root, HWND dialog)
 {
     HWND frame=dialog && IsWindowVisible(dialog) && !composing(dialog) ?
-        FindWindowExW(dialog,NULL,L"AfxWndA",NULL) : NULL;
-    HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
-    HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
-    HWND bar=word ? FindWindowExW(word,NULL,L"NUIScrollbar",NULL) : NULL;
-    if (!body || !bar || !IsWindowVisible(body) || !IsWindowVisible(bar)) {
+        visible_child(dialog,L"AfxWndA") : NULL;
+    HWND word=visible_child(frame,L"_WwB");
+    HWND body=visible_child(word,L"_WwG");
+    HWND bar=visible_child(word,L"NUIScrollbar");
+    if (!body || !bar) {
         if (reader.root==root) reader=(struct reader){0};
         return;
     }
@@ -473,11 +482,11 @@ static struct draft_probe drafts[16];
 
 static BOOL defer_draft_paint(HWND root, HWND dialog, ULONGLONG now)
 {
-    HWND frame=FindWindowExW(dialog,NULL,L"AfxWndA",NULL);
-    HWND word=frame ? FindWindowExW(frame,NULL,L"_WwB",NULL) : NULL;
-    HWND body=word ? FindWindowExW(word,NULL,L"_WwG",NULL) : NULL;
+    HWND frame=visible_child(dialog,L"AfxWndA");
+    HWND word=visible_child(frame,L"_WwB");
+    HWND body=visible_child(word,L"_WwG");
     RECT size;
-    if (!body || !IsWindowVisible(body) || !GetClientRect(root,&size) ||
+    if (!body || !GetClientRect(root,&size) ||
         size.right<320 || size.bottom<160) return FALSE;
     struct draft_probe *slot=NULL;
     for (unsigned i=0;i<sizeof drafts/sizeof *drafts;i++) {
@@ -534,10 +543,36 @@ static BOOL check_editor(HWND root)
     return TRUE;
 }
 
-static BOOL CALLBACK check_header(HWND root, LPARAM unused)
+/* A second Inspector can appear while the mail list is still settling.
+ * Each window gets three independent checks on the existing 20 ms tick. */
+struct restore {
+    HWND root;
+    ULONGLONG due;
+    unsigned pass;
+    struct restore *next;
+};
+static struct restore *restores;
+
+static struct restore **restore_for(HWND root)
+{
+    struct restore **link=&restores;
+    while (*link && (*link)->root!=root) link=&(*link)->next;
+    return link;
+}
+
+static void cancel_restore(HWND root)
+{
+    struct restore **link=restore_for(root);
+    struct restore *item=*link;
+    if (!item) return;
+    *link=item->next;
+    free(item);
+}
+
+static BOOL CALLBACK check_header(HWND root, LPARAM scheduled)
 {
     if (!outlook(root) || !IsWindowVisible(root) || IsIconic(root)) return TRUE;
-    if (timer && pending==root) return TRUE;
+    if (!scheduled && *restore_for(root)) return TRUE;
     HWND grid=FindWindowExW(root,NULL,L"OutlookGrid",NULL);
     RECT g,r;
     if (!grid) {
@@ -575,23 +610,31 @@ static void probe_headers(void)
  * window. Give its controls a new retry budget on each restore. */
 static void schedule(HWND h)
 {
-    if (timer) KillTimer(NULL, timer);
-    pending = h;
-    restore_pass = 0;
+    struct restore **link=restore_for(h);
+    if (!*link) {
+        *link=calloc(1,sizeof **link);
+        if (!*link) return;
+    }
+    (*link)->root=h;
+    (*link)->pass=0;
+    (*link)->due=GetTickCount64()+(FindWindowExW(h,NULL,L"OutlookGrid",NULL) ? 300 : 100);
     for (unsigned i = 0; i < sizeof limits / sizeof *limits; ++i)
         if (limits[i].ui && GetAncestor(limits[i].ui, GA_ROOT) == h)
             limits[i] = (struct limit){0};
-    timer = SetTimer(NULL, 0, FindWindowExW(h,NULL,L"OutlookGrid",NULL) ? 300 : 100, NULL);
 }
 
-static void check_restore(void)
+static void check_restores(ULONGLONG now)
 {
-    KillTimer(NULL, timer);
-    timer = 0;
-    ++restore_pass;
-    if (!outlook(pending) || !IsWindowVisible(pending) || IsIconic(pending)) return;
-    check_header(pending, 0);
-    if (restore_pass < 3) timer = SetTimer(NULL, 0, 350, NULL);
+    for (;;) {
+        struct restore *item=restores;
+        while (item && now<item->due) item=item->next;
+        if (!item) return;
+        HWND h=item->root;
+        BOOL visible=outlook(h) && IsWindowVisible(h) && !IsIconic(h);
+        if (!visible || ++item->pass==3) cancel_restore(h);
+        else item->due=now+350;
+        if (visible) check_header(h,TRUE);
+    }
 }
 
 /* The preview can turn black after a successful initial paint. Check
@@ -630,7 +673,15 @@ static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG obje
         }
     }
     if (!outlook(h) || GetAncestor(h,GA_ROOT)!=h) return;
-    if (event==EVENT_SYSTEM_MINIMIZEEND || event==EVENT_OBJECT_SHOW) schedule(h);
+    if (event==EVENT_OBJECT_HIDE) {
+        /* Outlook reuses both the Inspector and its Word child. A new
+         * message must not inherit the previous draft's 15 s cooldown. */
+        cancel_restore(h);
+        for (unsigned i=0;i<sizeof drafts/sizeof *drafts;i++)
+            if (drafts[i].root==h) drafts[i]=(struct draft_probe){0};
+        if (editor_state.root==h) editor_state.root=NULL;
+        if (reader.root==h) reader=(struct reader){0};
+    } else if (event==EVENT_SYSTEM_MINIMIZEEND || event==EVENT_OBJECT_SHOW) schedule(h);
 }
 
 static BOOL CALLBACK find_grid_window(HWND h, LPARAM unused)
@@ -729,7 +780,7 @@ int main(int argc, char **argv)
     if (!target) return 4;
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
     if (!process) return 5;
-    const DWORD events[] = {EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_SHOW};
+    const DWORD events[] = {EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE};
     for (unsigned i = 0; i < sizeof events / sizeof *events; i++)
         if (!SetWinEventHook(events[i], events[i], NULL, on_event, target, 0,
                              WINEVENT_OUTOFCONTEXT)) return 6;
@@ -747,7 +798,9 @@ int main(int argc, char **argv)
                 continue;
             }
             if (msg.message == WM_TIMER && msg.wParam == typing) {
-                sample_drafts(GetTickCount64());
+                ULONGLONG now=GetTickCount64();
+                check_restores(now);
+                sample_drafts(now);
                 check_caret();
                 continue;
             }
@@ -759,13 +812,10 @@ int main(int argc, char **argv)
                 probe_headers();
                 continue;
             }
-            if (msg.message == WM_TIMER && timer && msg.wParam == timer) {
-                check_restore();
-                continue;
-            }
             DispatchMessageW(&msg);
         }
     }
+    while (restores) cancel_restore(restores->root);
     DWORD status;
     if (GetExitCodeProcess(process, &status) && status != STILL_ACTIVE)
         printf("Outlook exit status: 0x%08lx\n", status);

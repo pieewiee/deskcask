@@ -90,31 +90,61 @@ int main(void)
     on_event(NULL,EVENT_OBJECT_FOCUS,grid,OBJID_CLIENT,0,0,0);
     on_event(NULL,EVENT_OBJECT_SELECTION,root,OBJID_WINDOW,0,0,0);
     on_event(NULL,EVENT_OBJECT_SHOW,grid,OBJID_WINDOW,0,0,0);
-    CHECK(!timer);
+    CHECK(!restores);
     probe_headers();
     probe_headers();
     CHECK(side_checked==2 && side_repaired==2);
     ValidateRect(tree,NULL);
     ValidateRect(root,NULL);
     on_event(NULL,EVENT_SYSTEM_MINIMIZEEND,root,OBJID_WINDOW,0,0,0);
-    CHECK(timer && !restore_pass);
+    CHECK(restores && restores->root==root && !restores->pass);
+    ULONGLONG due=restores->due;
+    /* A second window must not cancel the mail list's restore delay. */
+    HWND second=make(L"rctrl_renwnd32",NULL,-3000,300);
+    CHECK(SetLayeredWindowAttributes(second,0,0,LWA_ALPHA));
+    ShowWindow(second,SW_SHOWNOACTIVATE);
+    on_event(NULL,EVENT_OBJECT_SHOW,second,OBJID_WINDOW,0,0,0);
     probe_headers();
     CHECK(side_checked==2);
-    check_restore();
-    CHECK(timer && restore_pass==1 && side_repaired==3);
-    check_restore();
-    check_restore();
-    CHECK(!timer && restore_pass==3 && !GetUpdateRect(root,NULL,FALSE));
+    CHECK(*restore_for(root) && *restore_for(second));
+    /* Advance the two deadlines independently of test-machine speed. */
+    (*restore_for(second))->due=due-200;
+    check_restores(due-200);
+    CHECK((*restore_for(second))->pass==1 && (*restore_for(root))->pass==0);
+    CHECK(side_checked==2);
+    check_restores(due);
+    CHECK((*restore_for(root))->pass==1 && side_repaired==3);
+    ShowWindow(second,SW_HIDE);
+    on_event(NULL,EVENT_OBJECT_HIDE,second,OBJID_WINDOW,0,0,0);
+    CHECK(!*restore_for(second) && *restore_for(root));
+    DestroyWindow(second);
+    check_restores(due+350);
+    check_restores(due+700);
+    CHECK(!restores && !GetUpdateRect(root,NULL,FALSE));
     ShowWindow(grid, SW_HIDE);
     CHECK(!list_header(root));
     HWND reading_pane=make(L"rctrl_renwnd32",root,0,300);
     HWND panel=make(L"AfxWndW",reading_pane,0,300);
     HWND view=make(L"AfxWndW",panel,0,300);
     HWND dialog=make(L"#32770",view,0,300);
+    /* Outlook keeps a hidden view ahead of the visible one after switching
+     * between a message and an inline reply. */
+    HWND cached=make(L"AfxWndW",panel,0,300);
+    HWND stale=make(L"#32770",cached,0,300);
+    ShowWindow(cached,SW_HIDE);
+    CHECK(SetWindowPos(cached,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
+    CHECK(FindWindowExW(panel,NULL,L"AfxWndW",NULL)==cached);
+    CHECK(!IsWindowVisible(stale) && IsWindowVisible(dialog));
+    CHECK(message_dialog(root)==dialog);
+    DestroyWindow(cached);
     HWND bandhost=make(L"rctrl_renwnd32",dialog,0,47);
     HWND striphost=make(L"NetUINativeHWNDHost",bandhost,0,47);
     HWND strip=make(L"NetUIHWND",striphost,0,47);
+    HWND old_host=make(L"NetUINativeHWNDHost",bandhost,0,47);
+    ShowWindow(old_host,SW_HIDE);
+    CHECK(SetWindowPos(old_host,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE));
     CHECK(attachment_bar(message_dialog(root))==strip);
+    DestroyWindow(old_host);
     dc=GetDC(strip);
     RECT striprect={0,0,397,47};
     CHECK(FillRect(dc,&striprect,dark));
@@ -166,7 +196,7 @@ int main(void)
     ReleaseDC(day,dc);
     CHECK(!black_box(day));
     on_event(NULL,EVENT_OBJECT_SHOW,day,OBJID_WINDOW,0,0,0);
-    CHECK(preview_timer && preview_ticks==10 && !timer);
+    CHECK(preview_timer && preview_ticks==10 && !restores);
     for (int i=0;i<4;i++) check_new_preview();
     CHECK(preview_ticks==6 && details_repaired==3);
     dc=GetDC(day);
@@ -294,16 +324,28 @@ int main(void)
     CHECK(defer_draft_paint(popup,form,1000));
     for (int i=0;i<12;i++) sample_drafts(1000+i*20);
     CHECK(!PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
-    CHECK(defer_draft_paint(popup,form,16000));
+    /* Closed Inspectors may be hidden and reused with the same handles. */
+    ShowWindow(popup,SW_HIDE);
+    on_event(NULL,EVENT_OBJECT_HIDE,popup,OBJID_WINDOW,0,0,0);
+    ShowWindow(popup,SW_SHOWNOACTIVATE);
+    CHECK(defer_draft_paint(popup,form,2000));
+    for (int i=0;i<12;i++) {
+        InvalidateRect(pageword,NULL,FALSE);
+        InvalidateRect(pagebody,NULL,FALSE);
+        sample_drafts(2000+i*20);
+    }
+    CHECK(PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    CHECK(PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
+    CHECK(defer_draft_paint(popup,form,18000));
     for (int i=0;i<12;i++) {
         if (i==2) ValidateRect(pagebody,NULL);
-        sample_drafts(16000+i*20);
+        sample_drafts(18000+i*20);
     }
     CHECK(!PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
     InvalidateRect(pagebody,NULL,FALSE);
-    CHECK(defer_draft_paint(popup,form,17000));
+    CHECK(defer_draft_paint(popup,form,19000));
     CHECK(MoveWindow(popup,-3000,-3000,420,300,FALSE));
-    for (int i=0;i<12;i++) sample_drafts(17000+i*20);
+    for (int i=0;i<12;i++) sample_drafts(19000+i*20);
     CHECK(!PeekMessageW(&msg,popup,WM_SIZE,WM_SIZE,PM_REMOVE));
     CHECK(RedrawWindow(popup,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
     dc=GetDC(action);
@@ -325,6 +367,6 @@ int main(void)
     DestroyWindow(popup);
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: header, folder box, attachment bar, meeting preview, scroll reversals, typing bursts, backspace, pop-out recovery, intermittent draft paints, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: header, folder box, attachment bar, meeting preview, scroll reversals, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }
