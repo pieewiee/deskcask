@@ -70,6 +70,10 @@ export MS365_HOST_DRIVERS=1 MS365_MESA=/nonexistent     # Fedora: pressure-vesse
 if [[ ${1:-} == run && ${2:-} == outlook ]]; then
   export MS365_OUTLOOK_SHADER_CACHE="${MS365_OUTLOOK_SHADER_CACHE:-1}"
 fi
+# Opt in only for PowerPoint. The Wine patch checks the process and media type.
+if [[ $1 == run && ${2:-} == powerpoint ]]; then
+  export MS365_PPT_VIDEO="${MS365_PPT_VIDEO:-1}"
+fi
 # Presenter View tries to monitor camera activity. Let PowerPoint find
 # the fallback after the system DLLs, without installing it in system32.
 if [[ $1 == run && ${2:-} == powerpoint && ${MS365_PPT_SENSOR_FIX:-1} == 1 &&

@@ -1,0 +1,107 @@
+--- a/dlls/mf/session.c
++++ b/dlls/mf/session.c
+@@ -216,6 +216,8 @@
+         struct
+         {
+             unsigned int requests;
++            BOOL serialize_video;
++            IMFSample *deferred_sample;
+             IMFVideoSampleAllocatorNotify notify_cb;
+             IMFVideoSampleAllocator *allocator;
+             IMFVideoSampleAllocatorCallback *allocator_cb;
+@@ -794,6 +796,19 @@
+         IMFMediaEvent_Release(event);
+ }
+ 
++static void session_reset_video_request(struct topo_node *node)
++{
++    if (!node->u.sink.serialize_video)
++        return;
++
++    node->u.sink.requests = 0;
++    if (node->u.sink.deferred_sample)
++    {
++        IMFSample_Release(node->u.sink.deferred_sample);
++        node->u.sink.deferred_sample = NULL;
++    }
++}
++
+ static void release_topo_node(struct topo_node *node)
+ {
+     unsigned int i;
+@@ -817,6 +832,7 @@
+                 IMFMediaEventGenerator_Release(node->u.transform.event_source);
+             break;
+         case MF_TOPOLOGY_OUTPUT_NODE:
++            session_reset_video_request(node);
+             if (node->u.sink.allocator)
+                 IMFVideoSampleAllocator_Release(node->u.sink.allocator);
+             if (node->u.sink.allocator_cb)
+@@ -1119,7 +1135,10 @@
+     LIST_FOR_EACH_ENTRY(node, &session->presentation.nodes, struct topo_node, entry)
+     {
+         if (node->type == MF_TOPOLOGY_OUTPUT_NODE)
++        {
++            session_reset_video_request(node);
+             IMFStreamSink_Flush(node->object.sink_stream);
++        }
+         else
+             session_flush_transform_node(node);
+     }
+@@ -1963,6 +1982,17 @@
+ 
+                 if (SUCCEEDED(session_get_stream_sink_type(topo_node->object.sink_stream, &media_type)))
+                 {
++                    WCHAR enabled[2];
++                    GUID major;
++
++                    /* PowerPoint starts its presenter paused, then restarts the clock.
++                     * The mixer and clock can both request the same input slot. */
++                    if (GetModuleHandleW(L"POWERPNT.EXE") &&
++                            GetEnvironmentVariableW(L"MS365_PPT_VIDEO", enabled, ARRAY_SIZE(enabled)) == 1 &&
++                            enabled[0] == '1' && SUCCEEDED(IMFMediaType_GetMajorType(media_type, &major)) &&
++                            IsEqualGUID(&major, &MFMediaType_Video))
++                        topo_node->u.sink.serialize_video = TRUE;
++
+                     if (SUCCEEDED(MFGetService(topo_node->object.object, &MR_VIDEO_ACCELERATION_SERVICE,
+                         &IID_IMFVideoSampleAllocator, (void **)&topo_node->u.sink.allocator)))
+                     {
+@@ -4124,6 +4154,15 @@
+                     {
+                         topo_node->u.sink.requests--;
+                     }
++                    else if (hr == MF_E_NOTACCEPTING && topo_node->u.sink.serialize_video)
++                    {
++                        /* The mixer still owns its previous frame. Retry this one on
++                         * the next request instead of turning backpressure into MEError. */
++                        IMFSample_AddRef(sample);
++                        topo_node->u.sink.deferred_sample = sample;
++                        topo_node->u.sink.requests--;
++                        TRACE("Deferred video sample %p for sink %p.\n", sample, topo_node);
++                    }
+                     else
+                     {
+                         WARN("Stream sink failed to process sample, hr %#lx.\n", hr);
+@@ -4251,6 +4290,22 @@
+     if (!sink_node)
+         return;
+ 
++    if (sink_node->u.sink.serialize_video)
++    {
++        IMFSample *sample = sink_node->u.sink.deferred_sample;
++
++        if (sink_node->u.sink.requests)
++            return;
++        if (sample)
++        {
++            sink_node->u.sink.deferred_sample = NULL;
++            sink_node->u.sink.requests++;
++            session_deliver_sample_to_node(session, sink_node, 0, sample);
++            IMFSample_Release(sample);
++            return;
++        }
++    }
++
+     if (!(up_node = session_get_topo_node_input(session, sink_node, 0, &output)))
+     {
+         WARN("Failed to node %p/%u input\n", sink_node, 0);

@@ -48,6 +48,7 @@
 !/patches/shim-passive-instance.diff
 !/patches/vbscript-active-object.diff
 !/patches/ole32-directory-read.diff
+!/patches/mf-powerpoint-video.diff
 !/patches/win32u-caption-drag.patch
 !/patches/win32u-follow-desktop.patch
 !/patches/win32u-sni-lock-order.patch

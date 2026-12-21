@@ -9,6 +9,7 @@
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
+#   ./setup.sh powerpoint-video  Rebuild Wine Media Foundation for embedded video
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
@@ -261,6 +262,7 @@ wayland() {
   install -m755 "$w/src/winewayland.so" "$so"; sha256sum "$so" "$so.orig"
   winefix
   automation
+  powerpoint_video
   onenote
 }
 
@@ -282,13 +284,17 @@ winefix() {  # Reuse the build tree and SDK from the wayland step.
   done
 }
 
-# Rebuild only the two affected modules. Never truncate a mapped DLL.
 automation() {
-  build_automation_dll vbscript global.c vbscript-active-object
-  build_automation_dll ole32 storage32.c ole32-directory-read
+  build_wine_dll vbscript global.c vbscript-active-object
+  build_wine_dll ole32 storage32.c ole32-directory-read
 }
 
-build_automation_dll() (
+powerpoint_video() {
+  build_wine_dll mf session.c mf-powerpoint-video
+}
+
+# Rebuild one module in isolation. Never truncate a mapped DLL.
+build_wine_dll() (
   set -e
   local module=$1 file=$2 diff=$3
   local B=$R/shims/build/wayland/work tmp img dll
@@ -415,4 +421,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,16p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,16p "$0";; esac

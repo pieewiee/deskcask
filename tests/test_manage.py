@@ -173,6 +173,19 @@ class Maintenance(unittest.TestCase):
             finally:
                 app.terminate()
 
+    def test_powerpoint_video_scope(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text('echo "${MS365_PPT_VIDEO:-unset}"\n')
+
+        def launch(*args, **options):
+            return subprocess.check_output(["./ms365", *args], cwd=self.root, text=True,
+                                           env=dict(PATH=os.environ["PATH"], **options)).strip()
+
+        self.assertEqual(launch("open", "powerpoint"), "1")
+        self.assertEqual(launch("run", "powerpoint", MS365_PPT_VIDEO="0"), "0")
+        self.assertEqual(launch("run", "word"), "unset")
+        self.assertEqual(launch("exec", "reg.exe"), "unset")
+
     def test_powerpoint_sensor_search_path(self):
         (self.prefix / ".ms365-classes").write_text("5-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$WINEPATH"\n')

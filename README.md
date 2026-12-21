@@ -62,6 +62,12 @@ On a dual-monitor desktop, starting a slide show from the editor can pause or ex
 
 Run `./setup.sh powerpoint` on an existing installation, then restart PowerPoint. New installations include the fallback in `./setup.sh all`. To compare behavior, close PowerPoint and run `MS365_PPT_SENSOR_FIX=0 ./ms365 run powerpoint`.
 
+### Embedded PowerPoint video
+
+If a video briefly flashes and returns to its poster, Wine's Media Foundation mixer may be receiving a new frame while it is still processing the previous one. The patched `mf.dll` keeps one outstanding request per PowerPoint video sink and retries a refused frame when the sink asks for more input. Audio sinks and other applications retain their normal behavior. The presentation and embedded media stay unchanged.
+
+On an existing build, close Office, run `./setup.sh powerpoint-video` and restart PowerPoint. New builds include this step in `./setup.sh wayland`. To compare behavior, exit PowerPoint fully and launch it with `MS365_PPT_VIDEO=0 ./ms365 run powerpoint`. Check playback from the preceding slide, then go back and repeat the transition several times.
+
 ### OneNote rendering
 
 A blank OneNote window with only the search field visible can occur when Wine fails to initialize Direct2D effects. The OneNote build adds Wine's Atlas, Tile and 3D Transform registrations, supports clearing effect inputs, and handles blend nodes that need no draw information. These registrations do not implement every Direct2D operation.
