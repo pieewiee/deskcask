@@ -28,6 +28,7 @@ Known problems:
 - With NVIDIA graphics the driver can lose the Vulkan device during an accelerated PowerPoint slide show. On computers with an NVIDIA card the launcher therefore uses software rendering for slide shows, which drops frames when text fades in over a video.
 - Outlook can draw some areas black for a moment, for example the calendar preview of an invitation. A helper detects and repaints them, so short artifacts remain possible. The latest fixes for this were tested on Intel graphics only.
 - OneNote can show black lists or a black page on X11. It needs the patched Wayland driver.
+- The first Office app you start decides whether all apps use X11 or Wayland until the last one is closed. For OneNote on Wayland, start it first or on its own.
 - Organizations that only admit managed or compliant devices will probably refuse the sign-in. This repository has no solution for that.
 - Office does not update itself in this setup. The build is pinned in `versions.env`, and automatic updates are turned off. Security fixes arrive only when you install a newer build.
 - Teams, OneDrive, Access and Publisher are not installed.
@@ -84,7 +85,7 @@ MS365_LANG=en-us MS365_PRODUCT=O365HomePremRetail ./ms365 install
 | `./ms365 test` | Runs offline checks. Downloads nothing. |
 | `./setup.sh all` | Downloads the pinned upstream installer, GE-Proton, umu, Zig and a font, takes a Direct2D library from Fedora's Wine package in a Podman container, then builds the compatibility libraries. |
 | `./setup.sh wayland` | Builds the patched Wine libraries in a Podman container. The container image alone takes 7 GB. This step is required on X11 too. |
-| `./ms365 install` | Creates the prefix in `data/prefix`, installs fonts, WebView2 and other Microsoft components, then downloads and installs Office. Leave the installer window alone until it closes. |
+| `./ms365 install` | Creates the prefix in `data/prefix`, installs fonts, WebView2 and other Microsoft components, then downloads and installs Office. Leave the installer window alone. The script closes it when Office is installed. |
 | `./ms365 doctor` | Checks the tools, the runner, the built files and whether Office is installed. `./ms365 status` lists the installed apps. |
 
 Choose two values for the install step:
@@ -94,9 +95,11 @@ Choose two values for the install step:
 
 Set both again if you have to repeat the install step.
 
+The launcher leaves out Teams, OneDrive, Skype for Business, Access, Publisher and the new Outlook, whose setup fails under Wine. Classic Outlook is installed.
+
 ### Sign in and finish
 
-Word offers to sign in on the first start. Use the account that holds your subscription. The sign-in page runs in Microsoft's WebView2.
+Word offers to sign in on the first start. Use the account that holds your subscription. The sign-in page runs in Microsoft's WebView2. Start the other apps after you have signed in to Word. They then use the same account. If a sign-in page stays blank, close the app and start it again.
 
 Once the apps work, run `./setup.sh desktop`. It writes menu entries, icons and the launcher link in `~/.local/bin`.
 

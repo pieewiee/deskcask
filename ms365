@@ -95,7 +95,8 @@ if [[ ${1:-} == run && ${2:-} == onenote && ${MS365_ONENOTE_FIX:-1} == 1 &&
   if [[ -n ${WAYLAND_DISPLAY:-} ]]; then : "${MS365_WAYLAND:=1}"; fi
 fi
 : "${MS365_LANG:=de-de}" "${MS365_VERSION:=$OFFICE_BUILD}" "${MS365_WAYLAND:=0}"
-: "${MS365_EXCLUDE:=Teams OneDrive Lync Bing Groove Access Publisher}"
+# The new Outlook cannot be installed under Wine. Its failed setup keeps the Office installer open.
+: "${MS365_EXCLUDE:=Teams OneDrive Lync Bing Groove Access Publisher OutlookForWindows}"
 export MS365_LANG MS365_VERSION MS365_WAYLAND MS365_EXCLUDE
 
 # Use the installed suite for menu launches and repairs, including after a
@@ -145,13 +146,20 @@ if [ "${1:-}" = run ]; then
 fi
 
 prefix_running() { pgrep -f "^$GE/files/.*bin/wineserver" >/dev/null; }
-outlook_running() {
+# Print the processes in this prefix whose short name matches the pattern.
+prefix_pids() {
   local pid
-  for pid in $(pgrep -ix 'outlook\.exe'); do
+  for pid in $(pgrep -ix "$1"); do
     grep -zFqx -e "WINEPREFIX=$MS365_PREFIX" -e "WINEPREFIX=$MS365_PREFIX/pfx" \
-      -e "WINEPREFIX=$MS365_PREFIX/pfx/" "/proc/$pid/environ" 2>/dev/null && { outlook_pid=$pid; return 0; }
+      -e "WINEPREFIX=$MS365_PREFIX/pfx/" "/proc/$pid/environ" 2>/dev/null && echo "$pid"
   done
-  return 1
+  return 0
+}
+outlook_running() {
+  local pids
+  pids=$(prefix_pids 'outlook\.exe')
+  outlook_pid=${pids%%$'\n'*}
+  [[ -n $outlook_pid ]]
 }
 if [[ ${1:-} == outlook-check || ${1:-} == outlook-script ]]; then
   if [[ $1 == outlook-check && $# == 1 ]]; then
@@ -308,5 +316,22 @@ if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_REDRAW:-1} == 1 && -
       sleep 0.5
     done
   ) </dev/null 2>/dev/null | grep -E '^Outlook exit status: 0x[0-9a-f]{8}\s*$' >&2 &
+fi
+
+# Under Wine the progress window and the App-V notifier stay open after a finished
+# installation, and Proton waits for them. End both once Microsoft's setup.exe is done.
+if [[ ${1:-} == install && ${2:-all} =~ ^(all|configure)$ ]]; then
+  launcher=$$
+  (
+    seen=0 idle=0
+    while kill -0 "$launcher" 2>/dev/null; do
+      sleep 2
+      if [[ -n $(prefix_pids 'setup\.exe') ]]; then seen=1 idle=0; continue; fi
+      [[ $seen == 1 && -f $o/Office16/WINWORD.EXE ]] || continue
+      # The names are cut off after 15 characters. Give the window time to finish.
+      (( ++idle >= 5 )) || continue
+      for pid in $(prefix_pids 'OfficeC2RClient|AppVShNotify\.ex'); do kill "$pid" 2>/dev/null || true; done
+    done
+  ) </dev/null >/dev/null 2>&1 9<&- &
 fi
 source "$R/upstream/ms365.sh"
