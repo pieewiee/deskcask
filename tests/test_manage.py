@@ -136,7 +136,8 @@ class Maintenance(unittest.TestCase):
         for prefix, recycle in ((self.prefix / "pfx", True), (self.root / "other", False)):
             with subprocess.Popen(["sleep", "20"], env={"WINEPREFIX": str(prefix) + "/"}) as app:
                 try:
-                    env = dict(PATH=os.environ["PATH"], FAKE_OUTLOOK_PID=str(app.pid))
+                    # The repaint helper would wait 30 seconds for Outlook and keep the output open.
+                    env = dict(PATH=os.environ["PATH"], FAKE_OUTLOOK_PID=str(app.pid), MS365_OUTLOOK_REDRAW="0")
                     subprocess.run(cmd, cwd=self.root, env=env, check=True, timeout=5)
                     last = log.read_text().splitlines()[-1]
                     if recycle:
