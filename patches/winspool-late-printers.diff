@@ -1,0 +1,279 @@
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -708,15 +708,48 @@
+     return dir;
+ }
+ 
+-static BOOL init_unix_printers( void )
++static void set_devices_and_printerports( PRINTER_INFO_2W *pi );
++
++static struct printer_info *get_unix_printers( unsigned int *num )
++{
++    unsigned int size = 10000;
++    struct enum_printers_params params = { NULL, &size, num };
++    NTSTATUS status;
++
++    do
++    {
++        size *= 2;
++        free( params.printers );
++        if (!(params.printers = malloc( size ))) return NULL;
++        status = UNIX_CALL( enum_printers, &params );
++    } while (status == STATUS_BUFFER_OVERFLOW);
++    if (!status) return params.printers;
++    free( params.printers );
++    return NULL;
++}
++
++/* The per-user lists can lack a printer that the system list has. */
++static BOOL user_has_printer( const WCHAR *name )
++{
++    LSTATUS ret;
++    HKEY key;
++
++    if (create_printers_reg_key( user_printers_key, &key )) return TRUE;
++    ret = RegQueryValueExW( key, name, NULL, NULL, NULL, NULL );
++    RegCloseKey( key );
++    return ret != ERROR_FILE_NOT_FOUND;
++}
++
++/* At startup, existing printers get a driver check and the CUPS default is applied.
++ * Later calls only add what is missing. */
++static BOOL init_unix_printers( BOOL startup )
+ {
+     WCHAR *port, *ppd_dir = NULL, *default_printer = NULL;
+-    unsigned int size, num;
+-    struct enum_printers_params enum_params = { NULL, &size, &num };
++    struct printer_info *printers;
++    unsigned int num;
+     HKEY printer_key, printers_key;
+     HANDLE added_printer;
+     PRINTER_INFO_2W pi2;
+-    NTSTATUS status;
+     WCHAR raw[] = L"RAW", wineps[] = L"wineps", empty[] = L"";
+     int i;
+ 
+@@ -726,24 +759,37 @@
+         return FALSE;
+     }
+ 
+-    size = 10000;
+-    do
+-    {
+-        size *= 2;
+-        free( enum_params.printers );
+-        enum_params.printers = malloc( size );
+-        status = UNIX_CALL( enum_printers, &enum_params );
+-    } while (status == STATUS_BUFFER_OVERFLOW);
+-    if (status) goto end;
++    if (!(printers = get_unix_printers( &num ))) goto end;
+ 
+     TRACE( "Found %d CUPS %s:\n", num, (num == 1) ? "printer" : "printers" );
+     for (i = 0; i < num; i++)
+     {
+-        struct printer_info *printer = enum_params.printers + i;
++        struct printer_info *printer = printers + i;
++
++        port = malloc( sizeof(L"CUPS:") + wcslen( printer->name ) * sizeof(WCHAR) );
++        if (!port) break;
++        wcscpy( port, L"CUPS:" );
++        wcscat( port, printer->name );
+ 
+         if (RegOpenKeyW( printers_key, printer->name, &printer_key ) == ERROR_SUCCESS)
+         {
+             DWORD status = get_dword_from_reg( printer_key, L"Status" );
++
++            /* Without the per-user entries it cannot become the default printer. */
++            if (!user_has_printer( printer->name ))
++            {
++                memset( &pi2, 0, sizeof(pi2) );
++                pi2.pPrinterName = printer->name;
++                pi2.pPortName = port;
++                set_devices_and_printerports( &pi2 );
++            }
++            free( port );
++            if (!startup)
++            {
++                RegCloseKey( printer_key );
++                if (printer->is_default) default_printer = printer->name;
++                continue;
++            }
+             /* Printer already in registry, delete the tag added in WINSPOOL_LoadSystemPrinters
+                and continue */
+             TRACE("Printer already exists\n");
+@@ -756,12 +802,12 @@
+         }
+         else
+         {
+-            if (!ppd_dir && !(ppd_dir = get_ppd_dir())) break;
+-            if (!add_printer_driver( printer->name, ppd_dir )) continue;
+-
+-            port = malloc( sizeof(L"CUPS:") + wcslen( printer->name ) * sizeof(WCHAR) );
+-            wcscpy( port, L"CUPS:" );
+-            wcscat( port, printer->name );
++            if ((!ppd_dir && !(ppd_dir = get_ppd_dir())) || !add_printer_driver( printer->name, ppd_dir ))
++            {
++                free( port );
++                if (!ppd_dir) break;
++                continue;
++            }
+ 
+             memset( &pi2, 0, sizeof(PRINTER_INFO_2W) );
+             pi2.pPrinterName    = printer->name;
+@@ -785,8 +831,14 @@
+         if (printer->is_default) default_printer = printer->name;
+     }
+ 
+-    if (!default_printer && num) default_printer = enum_params.printers[0].name;
+-    if (default_printer) SetDefaultPrinterW( default_printer );
++    if (!default_printer && num) default_printer = printers[0].name;
++    if (default_printer)
++    {
++        WCHAR name[MAX_PATH];
++        DWORD len = ARRAY_SIZE(name);
++
++        if (startup || !GetDefaultPrinterW( name, &len )) SetDefaultPrinterW( default_printer );
++    }
+ 
+     if (ppd_dir)
+     {
+@@ -794,7 +846,7 @@
+         free( ppd_dir );
+     }
+ end:
+-    free( enum_params.printers );
++    free( printers );
+     RegCloseKey( printers_key );
+     return TRUE;
+ }
+@@ -1084,6 +1136,67 @@
+ }
+ 
+ static HANDLE init_mutex;
++static BOOL loaded;
++static ULONGLONG last_scan;
++static LONG scanning;
++
++static DWORD CALLBACK add_new_printers( void *module )
++{
++    struct printer_info *printers;
++    unsigned int i, num = 0;
++    BOOL missing = FALSE;
++    DWORD ret;
++
++    /* Ask CUPS without the mutex, other processes wait for it. */
++    if ((printers = get_unix_printers( &num )))
++        for (i = 0; i < num && !missing; i++) missing = !user_has_printer( printers[i].name );
++    free( printers );
++
++    if (missing)
++    {
++        ret = WaitForSingleObject( init_mutex, 0 );
++        if (ret == WAIT_OBJECT_0 || ret == WAIT_ABANDONED)
++        {
++            init_unix_printers( FALSE );
++            ReleaseMutex( init_mutex );
++        }
++    }
++    last_scan = GetTickCount64();
++    InterlockedExchange( &scanning, FALSE );
++    FreeLibraryAndExitThread( module, 0 );
++}
++
++/* Printers on the network can show up long after the first program has started.
++ * Look for new ones now and then while an application lists them. */
++static void check_new_printers(void)
++{
++    HMODULE module;
++    HANDLE thread;
++    DWORD count = 0;
++    HKEY key;
++
++    if (!loaded || GetTickCount64() - last_scan < 10000) return;
++    if (!create_printers_reg_key( user_printers_key, &key ))
++    {
++        RegQueryInfoKeyW( key, NULL, NULL, NULL, NULL, NULL, NULL, &count, NULL, NULL, NULL, NULL );
++        RegCloseKey( key );
++    }
++    if (count && GetTickCount64() - last_scan < 60000) return;
++    if (InterlockedExchange( &scanning, TRUE )) return;
++
++    if (GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)add_new_printers, &module ))
++    {
++        if ((thread = CreateThread( NULL, 0, add_new_printers, module, 0, NULL )))
++        {
++            /* A slow print server must not block the caller, which often has windows. */
++            WaitForSingleObject( thread, 2000 );
++            CloseHandle( thread );
++            return;
++        }
++        FreeLibrary( module );
++    }
++    InterlockedExchange( &scanning, FALSE );
++}
+ 
+ void WINSPOOL_LoadSystemPrinters(void)
+ {
+@@ -1103,6 +1216,8 @@
+         WaitForSingleObject( init_mutex, INFINITE );
+         ReleaseMutex( init_mutex );
+         TRACE( "Init already done\n" );
++        last_scan = GetTickCount64();
++        loaded = TRUE;
+         return;
+     }
+ 
+@@ -1124,10 +1239,12 @@
+     }
+ 
+     old_printer_check( FALSE );
+-    init_unix_printers();
++    init_unix_printers( TRUE );
+     old_printer_check( TRUE );
+ 
+     ReleaseMutex( init_mutex );
++    last_scan = GetTickCount64();
++    loaded = TRUE;
+     return;
+ }
+ 
+@@ -4026,7 +4143,7 @@
+     HKEY printers_key, hkeyPrinter;
+     WCHAR PrinterName[255];
+     DWORD needed = 0, number = 0;
+-    DWORD used, i, left;
++    DWORD used, i, left, complete = 0;
+     PBYTE pi, buf;
+ 
+     if(lpbPrinters)
+@@ -4105,6 +4222,13 @@
+ 	    RegCloseKey( printers_key );
+ 	    return FALSE;
+ 	}
++        /* AddPrinter is still filling in this one. */
++        if (RegQueryValueExW( hkeyPrinter, L"Printer Driver", NULL, NULL, NULL, NULL ))
++        {
++            RegCloseKey( hkeyPrinter );
++            continue;
++        }
++        complete++;
+ 
+ 	if(cbBuf > used) {
+ 	    buf = lpbPrinters + used;
+@@ -4159,7 +4283,7 @@
+ 	return FALSE;
+     }
+     if(lpdwReturned)
+-        *lpdwReturned = number;
++        *lpdwReturned = complete;
+     SetLastError(ERROR_SUCCESS);
+     return TRUE;
+ }
+@@ -4225,6 +4349,7 @@
+ 		LPDWORD lpdwReturned /* [out] number of entries returned */
+ 		)
+ {
++    if (dwType & PRINTER_ENUM_LOCAL) check_new_printers();
+     return WINSPOOL_EnumPrintersW(dwType, lpszName, dwLevel, lpbPrinters, cbBuf,
+ 				 lpdwNeeded, lpdwReturned);
+ }

@@ -6,6 +6,7 @@
 #   ./setup.sh wayland   Build the patched Wine libraries with Podman, including winefix
 #   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
 #   ./setup.sh automation  Rebuild VBScript and OLE for Outlook automation
+#   ./setup.sh office-api  Rebuild oleacc, shell32 and winspool: contacts, no repair at every start, printers
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
@@ -291,6 +292,7 @@ wayland() {
   install -m755 "$w/src/winewayland.so" "$so"; sha256sum "$so" "$so.orig"
   winefix
   automation
+  office_api
   powerpoint_video
   onenote
 }
@@ -319,6 +321,14 @@ winefix() {  # Reuse the build tree and SDK from the wayland step.
 automation() {
   build_wine_dll vbscript global.c vbscript-active-object
   build_wine_dll ole32 storage32.c ole32-directory-read
+}
+
+# Calls that Wine left out or answers only once: Outlook closes a contact window without the
+# first, Office repairs itself at every start without the second, late printers need the third.
+office_api() {
+  build_wine_dll oleacc propservice.c oleacc-window-annotations
+  build_wine_dll shell32 assoc.c shell32-default-app-query
+  build_wine_dll winspool.drv info.c winspool-late-printers
 }
 
 powerpoint_video() {
@@ -365,11 +375,12 @@ build_display() (
 # Never truncate a mapped DLL.
 build_wine_dll() (
   set -e
-  local module=$1 file src
+  local module=$1 file src name=$1.dll
+  [[ $1 != *.drv ]] || name=$1
   local -a mounts=()
   local B=$R/shims/build/wayland/work tmp img dll
   shift
-  dll=$R/runner/$GE/files/lib/wine/x86_64-windows/$module.dll
+  dll=$R/runner/$GE/files/lib/wine/x86_64-windows/$name
   [[ -f $B/obj-wine64/Makefile && -f $dll ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
   upstream
   grep -qxF "TAG=$GE" "$R/upstream/wayland-fix/build.sh" || exit 1
@@ -392,19 +403,19 @@ build_wine_dll() (
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" \
     "${mounts[@]}" -v "$tmp/obj:$B/obj-wine64/dlls/$module/x86_64-windows" \
-    -e module="$module" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 "$img" bash -ec '
+    -e module="$module" -e name="$name" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 "$img" bash -ec '
       if [[ $module == ole32 ]]; then
         dir=$(dirname "$1")
         cc -std=c11 -Wall -Werror "$dir/outlook-storage.c" -o "$dir/test-storage"
         "$dir/test-storage"
         echo "Storage lookup tests passed"
       fi
-      make -o Makefile -j4 dlls/$module/x86_64-windows/$module.dll > build-$module.log 2>&1 ||
+      make -o Makefile -j4 dlls/$module/x86_64-windows/$name > build-$module.log 2>&1 ||
         { tail -25 build-$module.log; exit 1; }
-      x86_64-w64-mingw32-strip -o "$1" dlls/$module/x86_64-windows/$module.dll
-    ' bash "$tmp/$module.dll"
+      x86_64-w64-mingw32-strip -o "$1" dlls/$module/x86_64-windows/$name
+    ' bash "$tmp/$name"
   [[ -f $dll.orig ]] || cp -p "$dll" "$dll.orig"
-  install -m755 "$tmp/$module.dll" "$tmp/ready.dll"
+  install -m755 "$tmp/$name" "$tmp/ready.dll"
   mv -f "$tmp/ready.dll" "$dll"
   sha256sum "$dll" "$dll.orig"
 )
@@ -492,4 +503,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; teams|undo-teams) teams "$1";; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,25p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; teams|undo-teams) teams "$1";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,26p "$0";; esac

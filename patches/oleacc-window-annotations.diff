@@ -1,0 +1,33 @@
+--- a/dlls/oleacc/propservice.c
++++ b/dlls/oleacc/propservice.c
+@@ -79,14 +79,18 @@
+         DWORD idChild, MSAAPROPID idProp, VARIANT var)
+ {
+     FIXME("(%p %lu %lu %s %s)\n", hwnd, idObject, idChild, debugstr_guid(&idProp), debugstr_variant(&var));
+-    return E_NOTIMPL;
++    /* The text is only a hint for screen readers, which cannot read it from
++     * Wine anyway. Outlook closes a new contact window if this call fails. */
++    if (!IsWindow(hwnd)) return E_INVALIDARG;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI AccPropServices_SetHwndPropStr(IAccPropServices *iface, HWND hwnd, DWORD idObject,
+         DWORD idChild, MSAAPROPID idProp, LPWSTR str)
+ {
+     FIXME("(%p %lu %lu %s %s)\n", hwnd, idObject, idChild, debugstr_guid(&idProp), debugstr_w(str));
+-    return E_NOTIMPL;
++    if (!IsWindow(hwnd)) return E_INVALIDARG;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI AccPropServices_SetHwndPropServer(IAccPropServices *iface, HWND hwnd, DWORD idObject,
+@@ -100,7 +104,8 @@
+         DWORD idChild, const MSAAPROPID *paProps, int cProps)
+ {
+     FIXME("(%p %lu %lu %p %d)\n", hwnd, idObject, idChild, paProps, cProps);
+-    return E_NOTIMPL;
++    if (!IsWindow(hwnd)) return E_INVALIDARG;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI AccPropServices_ComposeHwndIdentityString(IAccPropServices *iface, HWND hwnd,
