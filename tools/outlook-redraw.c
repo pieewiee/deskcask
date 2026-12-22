@@ -758,11 +758,54 @@ static void check_new_preview(void)
     if (day==new_preview) check_pane(day,MEETING);
 }
 
+/* The short timers follow the caret and the wheel. Behind other windows they
+ * only cost battery, for this process, Outlook and the Wine server. */
+static UINT_PTR typing_timer, scroll_timer;
+static BOOL scroll_fast;
+
+static BOOL in_front(void)
+{
+    DWORD pid=0;
+    HWND front=GetForegroundWindow();
+    return front && GetWindowThreadProcessId(front,&pid) && pid==target;
+}
+
+static BOOL pointer_over_reader(void)
+{
+    POINT pt;
+    RECT r;
+    return reader.bar && IsWindowVisible(reader.body) && !IsIconic(reader.root) &&
+        GetWindowRect(reader.body,&r) && GetCursorPos(&pt) && PtInRect(&r,pt);
+}
+
+static BOOL set_pace(void)
+{
+    BOOL front=in_front(), work=front || restores!=NULL;
+    for (unsigned i=0;i<sizeof drafts/sizeof *drafts && !work;i++) work=drafts[i].remaining!=0;
+    if (work && !typing_timer) typing_timer=SetTimer(NULL,0,20,NULL);
+    else if (!work && typing_timer) {
+        KillTimer(NULL,typing_timer);
+        typing_timer=0;
+        caret=(struct caret_state){0};
+    }
+    BOOL fast=front || pointer_over_reader();
+    if (!scroll_timer || fast!=scroll_fast) {
+        if (scroll_timer) KillTimer(NULL,scroll_timer);
+        scroll_timer=SetTimer(NULL,0,fast ? 80 : 250,NULL);
+        scroll_fast=fast;
+    }
+    return scroll_timer && (typing_timer || !work);
+}
+
 static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG object,
                               LONG child, DWORD thread, DWORD time)
 {
     /* Child focus, selection and visibility notifications are frequent
      * during message loading. Never invalidate the entire window for them. */
+    if (event==EVENT_SYSTEM_FOREGROUND) {
+        set_pace();
+        return;
+    }
     if (!h || object!=OBJID_WINDOW || child) return;
     if (event==EVENT_OBJECT_SHOW) {
         WCHAR name[32];
@@ -785,7 +828,10 @@ static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG obje
             if (drafts[i].root==h) drafts[i]=(struct draft_probe){0};
         if (editor_state.root==h) editor_state.root=NULL;
         if (reader.root==h) reader=(struct reader){0};
-    } else if (event==EVENT_SYSTEM_MINIMIZEEND || event==EVENT_OBJECT_SHOW) schedule(h);
+    } else if (event==EVENT_SYSTEM_MINIMIZEEND || event==EVENT_OBJECT_SHOW) {
+        schedule(h);
+        set_pace();
+    }
 }
 
 static BOOL CALLBACK find_grid_window(HWND h, LPARAM unused)
@@ -896,15 +942,14 @@ int main(int argc, char **argv)
     if (!target) return 4;
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
     if (!process) return 5;
-    const DWORD events[] = {EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE};
+    const DWORD events[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE};
     for (unsigned i = 0; i < sizeof events / sizeof *events; i++)
         if (!SetWinEventHook(events[i], events[i], NULL, on_event, target, 0,
                              WINEVENT_OUTOFCONTEXT)) return 6;
     UINT_PTR probe = SetTimer(NULL, 0, 750, NULL);
-    UINT_PTR scroll = SetTimer(NULL, 0, 80, NULL);
-    UINT_PTR typing = SetTimer(NULL, 0, 20, NULL);
-    if (!probe || !scroll || !typing) return 7;
+    if (!probe) return 7;
     probe_headers();
+    if (!set_pace()) return 7;
     MSG msg;
     while (MsgWaitForMultipleObjects(1, &process, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -913,19 +958,21 @@ int main(int argc, char **argv)
                 check_new_preview();
                 continue;
             }
-            if (msg.message == WM_TIMER && msg.wParam == typing) {
+            if (msg.message == WM_TIMER && typing_timer && msg.wParam == typing_timer) {
                 ULONGLONG now=GetTickCount64();
                 check_restores(now);
                 sample_drafts(now);
                 check_caret();
                 continue;
             }
-            if (msg.message == WM_TIMER && msg.wParam == scroll) {
-                refresh_scroll();
+            if (msg.message == WM_TIMER && msg.wParam == scroll_timer) {
+                if (scroll_fast) refresh_scroll();
+                else set_pace();
                 continue;
             }
             if (msg.message == WM_TIMER && msg.wParam == probe) {
                 probe_headers();
+                set_pace();
                 continue;
             }
             DispatchMessageW(&msg);
