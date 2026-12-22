@@ -834,6 +834,87 @@ static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG obje
     }
 }
 
+/* Windows sends WM_DISPLAYCHANGE to every top-level window when a monitor is
+ * added, removed or resized. Wine does not when the change comes from the host.
+ * The Microsoft GDI+ inside Outlook then keeps the old screen size and fills
+ * nothing beyond it: borders and buttons stay white there, and a repaint does
+ * not help. Tell Outlook once the layout has settled, then repaint. */
+struct screen { int width, height, x, y, all_width, all_height; };
+enum { DISPLAY_SAME, DISPLAY_TELL, DISPLAY_REPAINT };
+
+static struct screen read_screen(void)
+{
+    return (struct screen){GetSystemMetrics(SM_CXSCREEN),GetSystemMetrics(SM_CYSCREEN),
+                           GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN),
+                           GetSystemMetrics(SM_CXVIRTUALSCREEN),GetSystemMetrics(SM_CYVIRTUALSCREEN)};
+}
+
+/* The first call has nothing to compare with. Outlook may have started before
+ * the last change, so tell it then as well. */
+static int display_step(struct screen now)
+{
+    static struct screen seen, told;
+    static BOOL repaint;
+    BOOL settled=!memcmp(&seen,&now,sizeof now);
+    seen=now;
+    /* Outlook may read a placeholder layout while the message is still queued.
+     * Tell it again even if the previous layout returns. */
+    if (repaint && memcmp(&told,&now,sizeof now)) told=(struct screen){0};
+    if (!settled || now.width<=0 || now.height<=0) return DISPLAY_SAME;
+    if (memcmp(&told,&now,sizeof now)) {
+        told=now;
+        repaint=TRUE;
+        return DISPLAY_TELL;
+    }
+    if (!repaint) return DISPLAY_SAME;
+    repaint=FALSE;
+    return DISPLAY_REPAINT;
+}
+
+static BOOL CALLBACK tell_display(HWND h, LPARAM size)
+{
+    DWORD pid;
+    if (GetWindowThreadProcessId(h,&pid) && pid==target)
+        SendNotifyMessageW(h,WM_DISPLAYCHANGE,32,size);
+    return TRUE;
+}
+
+static BOOL CALLBACK leave_out_text(HWND h, LPARAM region)
+{
+    WCHAR name[32];
+    RECT r;
+    if (!IsWindowVisible(h) || !GetClassNameW(h,name,32) || lstrcmpW(name,L"_WwB") ||
+        !GetWindowRect(h,&r)) return TRUE;
+    MapWindowPoints(NULL,GetAncestor(h,GA_ROOT),(POINT *)&r,2);
+    HRGN text=CreateRectRgnIndirect(&r);
+    if (text) {
+        CombineRgn((HRGN)region,(HRGN)region,text,RGN_DIFF);
+        DeleteObject(text);
+    }
+    return TRUE;
+}
+
+/* A full invalidation can stall Word while someone is typing, in a separate
+ * window as well as in an inline reply. The text does not need the repaint. */
+static BOOL CALLBACK repaint_display(HWND h, LPARAM unused)
+{
+    RECT r;
+    if (!outlook(h) || !IsWindowVisible(h) || IsIconic(h) || !GetClientRect(h,&r)) return TRUE;
+    HRGN region=CreateRectRgnIndirect(&r);
+    if (!region) return TRUE;
+    EnumChildWindows(h,leave_out_text,(LPARAM)region);
+    if (RedrawWindow(h,NULL,region,RDW_INVALIDATE|RDW_ALLCHILDREN)) paints++;
+    DeleteObject(region);
+    return TRUE;
+}
+
+static void follow_display(struct screen now)
+{
+    int step=display_step(now);
+    if (step==DISPLAY_TELL) EnumWindows(tell_display,MAKELPARAM(now.width,now.height));
+    else if (step==DISPLAY_REPAINT) EnumWindows(repaint_display,0);
+}
+
 static BOOL CALLBACK find_grid_window(HWND h, LPARAM unused)
 {
     if (!outlook(h) || !IsWindowVisible(h) || IsIconic(h) || !IsWindowEnabled(h) ||
@@ -971,6 +1052,7 @@ int main(int argc, char **argv)
                 continue;
             }
             if (msg.message == WM_TIMER && msg.wParam == probe) {
+                follow_display(read_screen());
                 probe_headers();
                 set_pace();
                 continue;

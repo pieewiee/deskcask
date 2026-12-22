@@ -31,6 +31,14 @@ static LRESULT CALLBACK scroll_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
     return TRUE;
 }
 
+static unsigned told;
+static LPARAM told_size;
+static LRESULT CALLBACK display_proc(HWND h,UINT msg,WPARAM wp,LPARAM lp)
+{
+    if (msg==WM_DISPLAYCHANGE) { told++; told_size=lp; }
+    return DefWindowProcW(h,msg,wp,lp);
+}
+
 int main(void)
 {
     target = GetCurrentProcessId();
@@ -411,6 +419,60 @@ int main(void)
     CHECK(details_repaired==before+4);
     DestroyWindow(request);
     memset(limits,0,sizeof limits); /* The next control can get the same handle. */
+    /* A monitor change must reach Outlook once, after the layout has settled. */
+    HWND other=make(L"rctrl_renwnd32",NULL,-3000,300);
+    SetWindowLongPtrW(other,GWLP_WNDPROC,(LONG_PTR)display_proc);
+    HWND notifier=make(L"GDI+ Test Window",NULL,-3000,300); /* hidden, another class */
+    SetWindowLongPtrW(notifier,GWLP_WNDPROC,(LONG_PTR)display_proc);
+    HWND item=make(L"rctrl_renwnd32",NULL,-3000,300);
+    HWND item_frame=make(L"AfxWndW",item,0,300);
+    HWND item_view=make(L"AfxWndW",item_frame,6,294);
+    HWND item_form=make(L"#32770",item_view,0,294);
+    HWND item_send=make(L"Button",item_form,0,45);
+    HWND item_field=make(L"RichEdit20WPT",item_form,50,40);
+    HWND item_page=make(L"AfxWndA",item_form,120,174);
+    HWND item_word=make(L"_WwB",item_page,0,174);
+    HWND item_body=make(L"_WwG",item_word,0,174);
+    SetWindowLongPtrW(item_send,GWLP_ID,4256);
+    CHECK(MoveWindow(item_view,6,6,385,294,FALSE));
+    CHECK(SetLayeredWindowAttributes(other,0,0,LWA_ALPHA) && SetLayeredWindowAttributes(item,0,0,LWA_ALPHA));
+    ShowWindow(other,SW_SHOWNOACTIVATE);
+    ShowWindow(item,SW_SHOWNOACTIVATE);
+    CHECK(draft_dialog(item)==item_form && !draft_dialog(other));
+    CHECK(RedrawWindow(other,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+    CHECK(RedrawWindow(item,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+    struct screen laptop={1920,1200,0,0,1920,1200}, desk={3440,1440,-1920,0,5360,1440}, gap={1024,768,0,0,1024,768};
+    follow_display(laptop);
+    CHECK(!told);
+    follow_display(laptop);
+    CHECK(told==2 && told_size==MAKELPARAM(1920,1200) && !GetUpdateRect(other,NULL,FALSE));
+    follow_display(gap); /* a placeholder between two layouts */
+    follow_display(laptop);
+    CHECK(told==2 && !GetUpdateRect(other,NULL,FALSE));
+    follow_display(laptop); /* the placeholder came before the repaint: tell again */
+    CHECK(told==4 && !GetUpdateRect(other,NULL,FALSE));
+    follow_display(desk);
+    CHECK(told==4 && !GetUpdateRect(other,NULL,FALSE) && !GetUpdateRect(item_field,NULL,FALSE));
+    follow_display(desk);
+    CHECK(told==6 && told_size==MAKELPARAM(3440,1440) && !GetUpdateRect(other,NULL,FALSE));
+    follow_display(desk);
+    CHECK(told==6 && GetUpdateRect(other,NULL,FALSE) && !GetUpdateRect(notifier,NULL,FALSE));
+    /* Everything but the text, with or without a visible Send button. */
+    for (int pass=0;pass<2;pass++) {
+        CHECK(GetUpdateRect(item_frame,NULL,FALSE) && GetUpdateRect(item_field,NULL,FALSE));
+        CHECK(!GetUpdateRect(item_word,NULL,FALSE) && !GetUpdateRect(item_body,NULL,FALSE));
+        if (pass) break;
+        ShowWindow(item_send,SW_HIDE);
+        CHECK(!draft_dialog(item) && RedrawWindow(item,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+        repaint_display(item,0);
+    }
+    CHECK(RedrawWindow(other,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+    for (int i=0;i<5;i++) follow_display(desk);
+    CHECK(told==6 && !GetUpdateRect(other,NULL,FALSE));
+    DestroyWindow(notifier);
+    DestroyWindow(item);
+    DestroyWindow(other);
+    memset(limits,0,sizeof limits);
     /* A wide reading pane can show a partial block beyond pixel 1600. */
     HWND wide=make(L"rctrl_renwnd32",NULL,-3000,158);
     CHECK(SetLayeredWindowAttributes(wide,0,0,LWA_ALPHA));
@@ -465,6 +527,6 @@ int main(void)
     DestroyWindow(lost);
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: RDP window recovery, header, folder box, attachment bar, meeting previews including wide panes and separate windows, body scrollbar, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: RDP window recovery, header, folder box, attachment bar, meeting previews including wide panes and separate windows, body scrollbar, monitor changes, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }
