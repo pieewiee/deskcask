@@ -1,6 +1,14 @@
 --- a/dlls/mf/session.c
 +++ b/dlls/mf/session.c
-@@ -216,6 +216,8 @@
+@@ -179,6 +179,7 @@
+     IMFSample *allocated_sample;
+     BOOL samples_independent;
+     BOOL draining;
++    BOOL delivering_queued;
+ };
+ 
+ enum topo_node_flags
+@@ -216,6 +217,8 @@
          struct
          {
              unsigned int requests;
@@ -9,7 +17,7 @@
              IMFVideoSampleAllocatorNotify notify_cb;
              IMFVideoSampleAllocator *allocator;
              IMFVideoSampleAllocatorCallback *allocator_cb;
-@@ -794,6 +796,19 @@
+@@ -794,6 +797,19 @@
          IMFMediaEvent_Release(event);
  }
  
@@ -29,7 +37,7 @@
  static void release_topo_node(struct topo_node *node)
  {
      unsigned int i;
-@@ -817,6 +832,7 @@
+@@ -817,6 +833,7 @@
                  IMFMediaEventGenerator_Release(node->u.transform.event_source);
              break;
          case MF_TOPOLOGY_OUTPUT_NODE:
@@ -37,7 +45,7 @@
              if (node->u.sink.allocator)
                  IMFVideoSampleAllocator_Release(node->u.sink.allocator);
              if (node->u.sink.allocator_cb)
-@@ -1119,7 +1135,10 @@
+@@ -1119,7 +1136,10 @@
      LIST_FOR_EACH_ENTRY(node, &session->presentation.nodes, struct topo_node, entry)
      {
          if (node->type == MF_TOPOLOGY_OUTPUT_NODE)
@@ -48,7 +56,7 @@
          else
              session_flush_transform_node(node);
      }
-@@ -1963,6 +1982,17 @@
+@@ -1963,6 +1983,17 @@
  
                  if (SUCCEEDED(session_get_stream_sink_type(topo_node->object.sink_stream, &media_type)))
                  {
@@ -66,7 +74,44 @@
                      if (SUCCEEDED(MFGetService(topo_node->object.object, &MR_VIDEO_ACCELERATION_SERVICE,
                          &IID_IMFVideoSampleAllocator, (void **)&topo_node->u.sink.allocator)))
                      {
-@@ -4124,6 +4154,15 @@
+@@ -3898,11 +3929,23 @@
+ 
+     if (sample)
+     {
++        BOOL queued = stream->delivering_queued;
++
++        /* Keep the samples in order. A decoder shows broken pictures until the next
++         * keyframe if a sample overtakes the ones that are still waiting. */
++        stream->delivering_queued = FALSE;
++        if (!queued && !list_empty(&stream->samples))
++            return transform_stream_push_sample(stream, sample);
++
+         hr = IMFTransform_ProcessInput(transform, id, sample, 0);
+         if (SUCCEEDED(hr))
+             topo_node->flags &= ~TOPO_NODE_TRANSFORM_NEEDS_INPUT;
+-        if (hr == MF_E_NOTACCEPTING)
+-            hr = transform_stream_push_sample(stream, sample);
++        if (hr == MF_E_NOTACCEPTING && SUCCEEDED(hr = transform_stream_push_sample(stream, sample)) && queued)
++        {
++            struct list *entry = list_tail(&stream->samples);
++            list_remove(entry);
++            list_add_head(&stream->samples, entry);
++        }
+     }
+     else
+     {
+@@ -4094,8 +4137,10 @@
+ 
+         if (SUCCEEDED(transform_stream_pop_event(stream, &event)))
+         {
++            stream->delivering_queued = TRUE;
+             if (FAILED(hr = transform_stream_handle_event(session, stream, topo_node, input, event)))
+                 ERR("Failed to handle stream event, hr %#lx\n", hr);
++            stream->delivering_queued = FALSE;
+             IMFMediaEvent_Release(event);
+         }
+         else if (!(up_node = session_get_topo_node_input(session, topo_node, input, &output)))
+@@ -4124,6 +4169,15 @@
                      {
                          topo_node->u.sink.requests--;
                      }
@@ -82,7 +127,7 @@
                      else
                      {
                          WARN("Stream sink failed to process sample, hr %#lx.\n", hr);
-@@ -4251,6 +4290,22 @@
+@@ -4251,6 +4305,22 @@
      if (!sink_node)
          return;
  
@@ -105,3 +150,14 @@
      if (!(up_node = session_get_topo_node_input(session, sink_node, 0, &output)))
      {
          WARN("Failed to node %p/%u input\n", sink_node, 0);
+@@ -4753,8 +4823,10 @@
+                 if (SUCCEEDED(hr = transform_stream_pop_event(stream, &stream_event)))
+                 {
+                     MediaEventType event_type;
++                    stream->delivering_queued = TRUE;
+                     if (FAILED(hr = transform_stream_handle_event(session, stream, topo_node, input, stream_event)))
+                         ERR("Failed to handle stream event, hr %#lx\n", hr);
++                    stream->delivering_queued = FALSE;
+                     is_sample = SUCCEEDED(hr = IMFMediaEvent_GetType(stream_event, &event_type)) && event_type == MEMediaSample;
+                     IMFMediaEvent_Release(stream_event);
+                 }

@@ -50,8 +50,11 @@
 !/patches/ole32-directory-read.diff
 !/patches/mf-powerpoint-video.diff
 !/patches/evr-powerpoint-video.diff
+!/patches/mf-renderer-deadlock.diff
+!/patches/mf-source-resume.diff
 !/patches/win32u-caption-drag.patch
 !/patches/win32u-follow-desktop.patch
+!/patches/win32u-keyed-mutex-timeout.patch
 !/patches/win32u-sni-lock-order.patch
 !/patches/windows.web-jsonarray-ivector.diff
 !/patches/winex11-device-mapping.patch

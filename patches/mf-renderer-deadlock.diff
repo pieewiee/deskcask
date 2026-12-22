@@ -1,0 +1,251 @@
+--- a/dlls/mf/evr.c
++++ b/dlls/mf/evr.c
+@@ -49,7 +49,6 @@
+ {
+     EVR_STREAM_PREROLLING = 0x1,
+     EVR_STREAM_PREROLLED = 0x2,
+-    EVR_STREAM_SAMPLE_NEEDED = 0x4,
+     EVR_STREAM_STARTED = 0x8,
+ };
+ 
+@@ -66,6 +65,7 @@
+     unsigned int flags;
+     unsigned int preroll_count;
+     struct video_renderer *parent;
++    BOOL sample_needed; /* protected by the renderer's event_cs */
+     IMFMediaEventQueue *event_queue;
+     IMFVideoSampleAllocator *allocator;
+     IMFAttributes *attributes;
+@@ -103,8 +103,23 @@
+     size_t stream_count;
+ 
+     CRITICAL_SECTION cs;
++    /* Protects the stream list for the presenter and mixer, which send events while
++     * holding their own locks. Never call into either of them with it held. */
++    CRITICAL_SECTION event_cs;
+ };
+ 
++static BOOL video_stream_take_sample_needed(struct video_renderer *renderer, struct video_stream *stream)
++{
++    BOOL sample_needed;
++
++    EnterCriticalSection(&renderer->event_cs);
++    sample_needed = stream->sample_needed;
++    stream->sample_needed = FALSE;
++    LeaveCriticalSection(&renderer->event_cs);
++
++    return sample_needed;
++}
++
+ static struct video_renderer *impl_from_IMFMediaSink(IMFMediaSink *iface)
+ {
+     return CONTAINING_RECORD(iface, struct video_renderer, IMFMediaSink_iface);
+@@ -1226,6 +1241,7 @@
+             IMFPresentationClock_Release(renderer->clock);
+         if (renderer->attributes)
+             IMFAttributes_Release(renderer->attributes);
++        DeleteCriticalSection(&renderer->event_cs);
+         DeleteCriticalSection(&renderer->cs);
+         free(renderer);
+     }
+@@ -1251,13 +1267,15 @@
+         IMFStreamSink **stream_sink)
+ {
+     struct video_stream *stream;
++    BOOL reserved;
+     HRESULT hr;
+ 
+-    if (!mf_array_reserve((void **)&renderer->streams, &renderer->stream_size, renderer->stream_count + 1,
+-            sizeof(*renderer->streams)))
+-    {
++    EnterCriticalSection(&renderer->event_cs);
++    reserved = mf_array_reserve((void **)&renderer->streams, &renderer->stream_size, renderer->stream_count + 1,
++            sizeof(*renderer->streams));
++    LeaveCriticalSection(&renderer->event_cs);
++    if (!reserved)
+         return E_OUTOFMEMORY;
+-    }
+ 
+     if (SUCCEEDED(hr = video_renderer_stream_create(renderer, id, &stream)))
+     {
+@@ -1266,7 +1284,9 @@
+             *stream_sink = &stream->IMFStreamSink_iface;
+             IMFStreamSink_AddRef(*stream_sink);
+         }
++        EnterCriticalSection(&renderer->event_cs);
+         renderer->streams[renderer->stream_count++] = stream;
++        LeaveCriticalSection(&renderer->event_cs);
+     }
+ 
+     return hr;
+@@ -1299,6 +1319,7 @@
+ static HRESULT WINAPI video_renderer_sink_RemoveStreamSink(IMFMediaSink *iface, DWORD id)
+ {
+     struct video_renderer *renderer = impl_from_IMFMediaSink(iface);
++    struct video_stream *stream;
+     HRESULT hr;
+     size_t i;
+ 
+@@ -1315,7 +1336,8 @@
+         {
+             if (renderer->streams[i]->id == id)
+             {
+-                IMFStreamSink_Release(&renderer->streams[i]->IMFStreamSink_iface);
++                EnterCriticalSection(&renderer->event_cs);
++                stream = renderer->streams[i];
+                 renderer->streams[i] = NULL;
+                 if (i < renderer->stream_count - 1)
+                 {
+@@ -1323,6 +1345,8 @@
+                             (renderer->stream_count - i - 1) * sizeof(*renderer->streams));
+                 }
+                 renderer->stream_count--;
++                LeaveCriticalSection(&renderer->event_cs);
++                IMFStreamSink_Release(&stream->IMFStreamSink_iface);
+                 break;
+             }
+         }
+@@ -1488,8 +1512,9 @@
+ static HRESULT WINAPI video_renderer_sink_Shutdown(IMFMediaSink *iface)
+ {
+     struct video_renderer *renderer = impl_from_IMFMediaSink(iface);
++    struct video_stream **streams;
++    size_t i, stream_count;
+     HRESULT hr = S_OK;
+-    size_t i;
+ 
+     TRACE("%p.\n", iface);
+ 
+@@ -1500,10 +1525,17 @@
+     else
+     {
+         renderer->flags |= EVR_SHUT_DOWN;
++        EnterCriticalSection(&renderer->event_cs);
++        streams = renderer->streams;
++        stream_count = renderer->stream_count;
++        renderer->streams = NULL;
++        renderer->stream_count = 0;
++        renderer->stream_size = 0;
++        LeaveCriticalSection(&renderer->event_cs);
+         /* Detach streams from the sink. */
+-        for (i = 0; i < renderer->stream_count; ++i)
++        for (i = 0; i < stream_count; ++i)
+         {
+-            struct video_stream *stream = renderer->streams[i];
++            struct video_stream *stream = streams[i];
+ 
+             EnterCriticalSection(&stream->cs);
+             stream->parent = NULL;
+@@ -1512,11 +1544,8 @@
+             IMFMediaEventQueue_Shutdown(stream->event_queue);
+             IMFStreamSink_Release(&stream->IMFStreamSink_iface);
+             IMFMediaSink_Release(iface);
+-            renderer->streams[i] = NULL;
+         }
+-        free(renderer->streams);
+-        renderer->stream_count = 0;
+-        renderer->stream_size = 0;
++        free(streams);
+         IMFMediaEventQueue_Shutdown(renderer->event_queue);
+         video_renderer_set_presentation_clock(renderer, NULL);
+         video_renderer_release_services(renderer);
+@@ -2020,10 +2049,11 @@
+             struct video_stream *stream = renderer->streams[i];
+ 
+             EnterCriticalSection(&stream->cs);
+-            request_sample = !(stream->flags & EVR_STREAM_PREROLLED) || (stream->flags & EVR_STREAM_SAMPLE_NEEDED);
++            request_sample = !(stream->flags & EVR_STREAM_PREROLLED);
+             stream->flags |= EVR_STREAM_PREROLLED;
+-            stream->flags &= ~EVR_STREAM_SAMPLE_NEEDED;
+             LeaveCriticalSection(&stream->cs);
++            if (video_stream_take_sample_needed(renderer, stream))
++                request_sample = TRUE;
+ 
+             IMFMediaEventQueue_QueueEventParamVar(stream->event_queue, MEStreamSinkStarted, &GUID_NULL, S_OK, NULL);
+             if (request_sample)
+@@ -2065,8 +2095,9 @@
+             IMFMediaEventQueue_QueueEventParamVar(stream->event_queue, MEStreamSinkStopped, &GUID_NULL, S_OK, NULL);
+ 
+             EnterCriticalSection(&stream->cs);
+-            stream->flags &= ~(EVR_STREAM_PREROLLED | EVR_STREAM_SAMPLE_NEEDED);
++            stream->flags &= ~EVR_STREAM_PREROLLED;
+             LeaveCriticalSection(&stream->cs);
++            video_stream_take_sample_needed(renderer, stream);
+         }
+         renderer->state = EVR_STATE_STOPPED;
+     }
+@@ -2118,9 +2149,7 @@
+     {
+         struct video_stream *stream = renderer->streams[i];
+ 
+-        EnterCriticalSection(&stream->cs);
+-        stream->flags &= ~EVR_STREAM_SAMPLE_NEEDED;
+-        LeaveCriticalSection(&stream->cs);
++        video_stream_take_sample_needed(renderer, stream);
+ 
+         IMFMediaEventQueue_QueueEventParamVar(stream->event_queue, MEStreamSinkStarted, &GUID_NULL, S_OK, NULL);
+         IMFMediaEventQueue_QueueEventParamVar(stream->event_queue, MEStreamSinkRequestSample,
+@@ -2363,28 +2392,37 @@
+ static HRESULT WINAPI video_renderer_event_sink_Notify(IMediaEventSink *iface, LONG event, LONG_PTR param1, LONG_PTR param2)
+ {
+     struct video_renderer *renderer = impl_from_IMediaEventSink(iface);
++    struct video_stream *stream;
++    BOOL request_sample;
+     HRESULT hr = S_OK;
+     unsigned int idx;
+ 
+     TRACE("%p, %ld, %Id, %Id.\n", iface, event, param1, param2);
+ 
+-    EnterCriticalSection(&renderer->cs);
++    /* The presenter and mixer call this with their locks held. Clock callbacks hold
++     * the renderer lock while calling the presenter, so taking it here can deadlock. */
++    EnterCriticalSection(&renderer->event_cs);
+ 
+     if (event == EC_SAMPLE_NEEDED)
+     {
+         idx = param1;
+         if (idx >= renderer->stream_count)
+             hr = MF_E_INVALIDSTREAMNUMBER;
+-        else if (renderer->state == EVR_STATE_RUNNING)
+-        {
+-            hr = IMFMediaEventQueue_QueueEventParamVar(renderer->streams[idx]->event_queue,
+-                MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL);
+-        }
+         else
+         {
+-            /* Mixer asks for more input right after preroll too, before renderer finished running state transition.
+-               Mark such streams here, and issue requests later in OnClockStart(). */
+-            renderer->streams[idx]->flags |= EVR_STREAM_SAMPLE_NEEDED;
++            stream = renderer->streams[idx];
++
++            /* Clock callbacks update the state before they take the sample_needed mark. */
++            if (!(request_sample = ReadAcquire((LONG *)&renderer->state) == EVR_STATE_RUNNING))
++            {
++                /* Mixer asks for more input right after preroll too, before renderer finished running state transition.
++                   Mark such streams here, and issue requests later in OnClockStart(). */
++                stream->sample_needed = TRUE;
++            }
++
++            if (request_sample)
++                hr = IMFMediaEventQueue_QueueEventParamVar(stream->event_queue,
++                        MEStreamSinkRequestSample, &GUID_NULL, S_OK, NULL);
+         }
+     }
+     else if (event == EC_DISPLAY_CHANGED)
+@@ -2408,7 +2446,7 @@
+         hr = MF_E_UNEXPECTED;
+     }
+ 
+-    LeaveCriticalSection(&renderer->cs);
++    LeaveCriticalSection(&renderer->event_cs);
+ 
+     return hr;
+ }
+@@ -2960,6 +2998,7 @@
+     object->IMFRateSupport_iface.lpVtbl = &video_renderer_rate_support_vtbl;
+     object->refcount = 1;
+     InitializeCriticalSection(&object->cs);
++    InitializeCriticalSection(&object->event_cs);
+ 
+     if (FAILED(hr = MFCreateEventQueue(&object->event_queue)))
+         goto failed;

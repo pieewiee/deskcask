@@ -68,11 +68,18 @@ If a video briefly flashes and returns to its poster, Wine's Media Foundation mi
 
 With two monitors, Wine's default video presenter can choose the foreground window when the decoder has no display target. Its frames then alternate with PowerPoint's own output across the entire Presenter View. The patched `evr.dll` keeps those frames offscreen so PowerPoint controls both windows.
 
-On an existing build, close Office, run `./setup.sh powerpoint-video` and restart PowerPoint. New builds include this step in `./setup.sh wayland`. On the first enabled launch with the patched renderer, the launcher sets `DisableHardwareAcceleration=1` under `HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow` if absent. This prevents a frozen poster during playback on the audience display. Office-wide graphics preferences stay unchanged. Software rendering can increase CPU usage.
+Further faults could freeze or garble an accelerated slide show:
+
+- In Wine's video renderer, the media clock and the presenter thread could each hold the lock the other one needed. `mf-renderer-deadlock.diff` gives the renderer's event sink a lock of its own.
+- PowerPoint waits at most 500 ms for a texture shared between its two windows. DXVK before 3.2 overflows that timeout, and Wine then waits forever. `win32u-keyed-mutex-timeout.patch` restores the timeout. It has no effect once the runner ships DXVK 3.2 or later.
+- When the decoder refused a compressed sample for a moment, Wine's media session put it at the end of its queue, and new samples could overtake waiting ones. The decoder then lost its references and could show broken blocks until the next keyframe. `mf-powerpoint-video.diff` keeps the samples in order.
+- PowerPoint pauses and resumes a video while it starts. On resume, Wine's media source dropped the requests that were still on their way, so the media session could wait forever for its first picture and the slide kept its still image. `mf-source-resume.diff` keeps those requests.
+
+On an existing build, close Office, run `./setup.sh powerpoint-video` and restart PowerPoint. New builds include this step in `./setup.sh wayland`. With all fixes in place, slide shows use PowerPoint's accelerated renderer, except on computers with an NVIDIA card. There the driver can drop the Vulkan device during a slide show (`VK_ERROR_DEVICE_LOST` in the DXVK log), which freezes the picture, so the launcher keeps software rendering. DXVK 3.2.1 did not change that with driver 580.178.04. Software rendering drops frames whenever text fades in over a video. Earlier versions of the launcher set `DisableHardwareAcceleration=1` under `HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow`. The launcher removes that value once on the next launch and leaves later changes alone. Without the rebuilt files it still falls back to software rendering.
 
 Test by advancing from the preceding slide with Presenter View enabled. Check for actual motion on the audience screen and a stable preview and notes on the presenter screen. The preview may display a still while the audience sees the video. A running playback timer alone does not confirm visible motion.
 
-For comparison, fully exit PowerPoint and run `MS365_PPT_VIDEO=0 ./ms365 run powerpoint` to skip both Wine fixes and first-run configuration. This preserves existing settings. To re-enable accelerated slide shows, use PowerPoint's advanced display options or run `./ms365 exec reg add 'HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow' /v DisableHardwareAcceleration /t REG_DWORD /d 0 /f` with PowerPoint closed.
+For comparison, fully exit PowerPoint and run `MS365_PPT_VIDEO=0 ./ms365 run powerpoint` to skip the PowerPoint-specific video handling and first-run configuration. The other Wine fixes stay active. This preserves existing settings. To choose software rendering yourself, use PowerPoint's advanced display options or run `./ms365 exec reg add 'HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow' /v DisableHardwareAcceleration /t REG_DWORD /d 1 /f` with PowerPoint closed.
 
 ### OneNote rendering
 

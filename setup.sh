@@ -9,7 +9,7 @@
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
-#   ./setup.sh powerpoint-video  Rebuild Media Foundation and the video renderer
+#   ./setup.sh powerpoint-video  Rebuild the Wine libraries for embedded video
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
@@ -266,12 +266,15 @@ wayland() {
   onenote
 }
 
+apply_wine_patch() {  # Skip patches already applied by an earlier step.
+  local tree=$R/shims/build/wayland/work/proton-ge-custom/wine
+  patch -d "$tree" -p1 -R -s -f --dry-run < "$1" >/dev/null 2>&1 || patch -d "$tree" -p1 < "$1"
+}
+
 winefix() {  # Reuse the build tree and SDK from the wayland step.
   local B=$R/shims/build/wayland/work lib=$R/runner/$GE/files/lib/wine p f
   local img; img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
-  for p in "$R"/patches/*.patch; do  # Skip patches already applied by the wayland step.
-    patch -d "$B/proton-ge-custom/wine" -p1 -R -s -f --dry-run < "$p" >/dev/null 2>&1 || patch -d "$B/proton-ge-custom/wine" -p1 < "$p"
-  done
+  for p in "$R"/patches/*.patch; do apply_wine_patch "$p"; done
   # Wine windows.web with IVector<IJsonValue> support for JsonArray.
   cp -f "$R"/patches/windows.web/* "$B/proton-ge-custom/wine/dlls/windows.web/"
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
@@ -290,15 +293,39 @@ automation() {
 }
 
 powerpoint_video() {
-  build_wine_dll mf session.c mf-powerpoint-video
+  build_wine_dll mf session.c mf-powerpoint-video evr.c mf-renderer-deadlock
+  build_wine_dll mfmp4srcsnk mfsrcsnk/media_source.c mf-source-resume
   build_wine_dll evr presenter.c evr-powerpoint-video
+  build_win32u
+  # The launcher keeps slide shows accelerated only with all these fixes in place.
+  touch "$R/runner/$GE/.ms365-ppt-accelerated"
 }
 
-# Rebuild one module in isolation. Never truncate a mapped DLL.
+# Rebuild win32u alone so an existing installation gets the keyed mutex fix.
+build_win32u() (
+  set -e
+  local B=$R/shims/build/wayland/work so=$R/runner/$GE/files/lib/wine/x86_64-unix/win32u.so img tmp
+  [[ -f $B/obj-wine64/Makefile && -f $so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
+  apply_wine_patch "$R/patches/win32u-keyed-mutex-timeout.patch"
+  img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
+  podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
+    "$img" bash -euc "make -o Makefile -j4 dlls/win32u/win32u.so > build-win32u.log 2>&1 || { tail -25 build-win32u.log; exit 1; }
+      strip -o $B/win32u.so dlls/win32u/win32u.so"
+  # Rename into place. A running Office keeps its mapped copy.
+  tmp=$(mktemp "$so.XXXXXX"); trap 'rm -f -- "$tmp"' EXIT
+  install -m755 "$B/win32u.so" "$tmp"; mv -f "$tmp" "$so"
+  sha256sum "$so" "$so.orig"
+)
+
+# Rebuild one module in isolation from pairs of source file and patch name.
+# A source file with a directory belongs to another module that shares it.
+# Never truncate a mapped DLL.
 build_wine_dll() (
   set -e
-  local module=$1 file=$2 diff=$3
+  local module=$1 file src
+  local -a mounts=()
   local B=$R/shims/build/wayland/work tmp img dll
+  shift
   dll=$R/runner/$GE/files/lib/wine/x86_64-windows/$module.dll
   [[ -f $B/obj-wine64/Makefile && -f $dll ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
   upstream
@@ -312,8 +339,13 @@ build_wine_dll() (
   tmp=$(mktemp -d "$B/$module.XXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
   mkdir "$tmp/obj"
-  local src=$B/proton-ge-custom/wine/dlls/$module/$file
-  patch --batch --fuzz=0 -s -o "$tmp/$file" "$src" < "$R/patches/$diff.diff"
+  while (( $# )); do
+    file=${1##*/} src=$B/proton-ge-custom/wine/dlls/$module/$1
+    [[ $1 != */* ]] || src=$B/proton-ge-custom/wine/dlls/$1
+    patch --batch --fuzz=0 -s -o "$tmp/$file" "$src" < "$R/patches/$2.diff"
+    mounts+=(-v "$tmp/$file:$src:ro")
+    shift 2
+  done
   if [[ $module == ole32 ]]; then
     sed -n '/^static HRESULT findElement(/,/^}/p; /^static HRESULT findTreeParent(/,/^}/p' \
       "$tmp/$file" > "$tmp/storage-lookup.inc"
@@ -321,7 +353,7 @@ build_wine_dll() (
   fi
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" \
-    -v "$tmp/$file:$src:ro" -v "$tmp/obj:$B/obj-wine64/dlls/$module/x86_64-windows" \
+    "${mounts[@]}" -v "$tmp/obj:$B/obj-wine64/dlls/$module/x86_64-windows" \
     -e module="$module" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 "$img" bash -ec '
       if [[ $module == ole32 ]]; then
         dir=$(dirname "$1")
@@ -422,4 +454,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,16p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,22p "$0";; esac

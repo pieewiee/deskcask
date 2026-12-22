@@ -1,0 +1,20 @@
+--- a/dlls/mfsrcsnk/media_source.c
++++ b/dlls/mfsrcsnk/media_source.c
+@@ -1527,7 +1527,16 @@
+         hr = MF_E_SHUTDOWN;
+     else if (!IsEqualIID(format, &GUID_NULL))
+         hr = MF_E_UNSUPPORTED_TIME_FORMAT;
+-    else if (SUCCEEDED(hr = async_start_params_create(descriptor, format, position, ++source->generation, &op)))
++    else
++    {
++        /* Resuming continues with the outstanding requests. Dropping them here leaves the
++         * session waiting forever for a sample that it has already requested. */
++        if (position->vt != VT_EMPTY || source->state == SOURCE_STOPPED)
++            source->generation++;
++        hr = async_start_params_create(descriptor, format, position, source->generation, &op);
++    }
++
++    if (SUCCEEDED(hr))
+     {
+         hr = MFPutWorkItem(MFASYNC_CALLBACK_QUEUE_STANDARD, &source->async_start_iface, op);
+         IUnknown_Release(op);

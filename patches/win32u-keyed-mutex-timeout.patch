@@ -1,0 +1,26 @@
+--- a/dlls/win32u/d3dkmt.c
++++ b/dlls/win32u/d3dkmt.c
+@@ -1882,13 +1882,21 @@
+ NTSTATUS WINAPI NtGdiDdDDIAcquireKeyedMutex2( D3DKMT_ACQUIREKEYEDMUTEX2 *params )
+ {
+     NTSTATUS status = STATUS_SUCCESS;
+-    LARGE_INTEGER now, *timeout;
++    LARGE_INTEGER now, relative, *timeout;
+     struct d3dkmt_mutex *mutex;
+     HANDLE wait_handle = NULL;
+ 
+     TRACE( "params %p\n", params );
+ 
+-    if ((timeout = params->pTimeout) && timeout->QuadPart < 0)
++    timeout = params->pTimeout;
++    if (timeout && timeout->QuadPart > 0 && !timeout->HighPart)
++    {
++        /* DXVK before 3.2 multiplies milliseconds by -10000 in 32 bits, so a relative timeout arrives as
++         * an absolute time within the first minutes of 1601, and INFINITE as 10000. Restore the sign. */
++        relative.QuadPart = (LONG)timeout->LowPart;
++        timeout = relative.QuadPart < 0 ? &relative : NULL;
++    }
++    if (timeout && timeout->QuadPart < 0)
+     {
+         NtQuerySystemTime( &now );
+         now.QuadPart -= timeout->QuadPart;

@@ -27,7 +27,8 @@ class Maintenance(unittest.TestCase):
         (self.root / "upstream/ms365.sh").write_text('echo "$@" > "$R/called"\n')
 
     def cli(self, *args, fail=False):
-        result = subprocess.run(["./ms365", *args], cwd=self.root, capture_output=True, text=True)
+        env = dict(os.environ, MS365_SYSFS=str(self.root / "sys"))  # Ignore the host's graphics cards.
+        result = subprocess.run(["./ms365", *args], cwd=self.root, capture_output=True, text=True, env=env)
         self.assertEqual(result.returncode == 0, not fail, result.stderr)
         return result.stdout.strip()
 
@@ -186,6 +187,15 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(launch("run", "word"), "unset")
         self.assertEqual(launch("exec", "reg.exe"), "unset")
 
+    def gpus(self, *vendors):
+        drm = self.root / "sys/class/drm"
+        shutil.rmtree(drm, ignore_errors=True)
+        for number, vendor in enumerate(vendors, 128):
+            device = drm / f"renderD{number}/device"
+            device.mkdir(parents=True)
+            (device / "vendor").write_text(vendor + "\n")
+        return str(self.root / "sys")
+
     def test_powerpoint_slideshow_default(self):
         (self.prefix / ".ms365-classes").write_text("5-base")
         ge = subprocess.check_output(["bash", "-c", 'source versions.env; echo "$GE"'],
@@ -212,6 +222,33 @@ class Maintenance(unittest.TestCase):
         log.unlink()
         self.cli("run", "powerpoint")
         self.assertEqual(log.read_text().splitlines(), [query])
+
+        # With all fixes built, the launcher takes back only its own setting, once.
+        marker = self.prefix / ".ms365-ppt-video"
+        (self.root / "runner" / ge / ".ms365-ppt-accelerated").touch()
+        delete = f"exec reg delete {key} /v DisableHardwareAcceleration /f"
+        for before, calls in (("", [query, delete]), ("accelerated\n", []), (None, [])):
+            with self.subTest(marker=before):
+                log.write_text("")
+                marker.unlink(missing_ok=True)
+                if before is not None:
+                    marker.write_text(before)
+                self.cli("run", "powerpoint")
+                self.assertEqual(log.read_text().splitlines(), calls)
+                self.assertEqual(marker.read_text(), "accelerated\n")
+
+        # NVIDIA graphics keep software rendering, also next to another card.
+        for vendors in (("0x10de",), ("0x8086", "0x10de")):
+            with self.subTest(vendors=vendors):
+                log.write_text("")
+                marker.write_text("")
+                subprocess.run(["./ms365", "run", "powerpoint"], cwd=self.root, check=True,
+                               env=dict(PATH=os.environ["PATH"], MS365_SYSFS=self.gpus(*vendors)))
+                self.assertEqual((log.read_text(), marker.read_text()), ("", ""))
+        self.gpus("0x8086")
+        marker.unlink()
+        self.cli("run", "powerpoint")
+        self.assertEqual(marker.read_text(), "accelerated\n")
 
     def test_powerpoint_sensor_search_path(self):
         (self.prefix / ".ms365-classes").write_text("5-base")

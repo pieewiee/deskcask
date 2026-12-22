@@ -74,6 +74,13 @@ fi
 if [[ $1 == run && ${2:-} == powerpoint ]]; then
   export MS365_PPT_VIDEO="${MS365_PPT_VIDEO:-1}"
 fi
+# NVIDIA's driver can drop the Vulkan device while an accelerated slide show plays a
+# video. The audience then sees a frozen picture.
+ppt_stable_gpu=1
+if [[ $1 == run && ${2:-} == powerpoint ]] &&
+   grep -qsix 0x10de "${MS365_SYSFS:-/sys}"/class/drm/renderD*/device/vendor; then
+  ppt_stable_gpu=0
+fi
 # Presenter View tries to monitor camera activity. Let PowerPoint find
 # the fallback after the system DLLs, without installing it in system32.
 if [[ $1 == run && ${2:-} == powerpoint && ${MS365_PPT_SENSOR_FIX:-1} == 1 &&
@@ -218,17 +225,32 @@ if [ "${1:-}" = run ] && [ -f "$MS365_HOME/prefix/pfx/system.reg" ] && [ "$(cat 
     echo "$CLASSES_REV" > "$MS365_HOME/prefix/.ms365-classes"
 fi
 
-# DXVK can leave the audience looking at the poster while the media clock runs.
-# Keep Presenter View accelerated and respect an existing slide show preference.
+# Without all video fixes or on NVIDIA graphics, an accelerated slide show can
+# freeze while the media clock runs. Use software rendering then, unless a preference exists.
+# With the fixes, take back that setting once. Later changes belong to the user.
 if [[ $1 == run && ${2:-} == powerpoint && $MS365_PPT_VIDEO == 1 &&
       -f $GE/files/lib/wine/x86_64-windows/evr.dll.orig &&
-      -f $MS365_PREFIX/pfx/system.reg && ! -e $MS365_PREFIX/.ms365-ppt-video ]]; then
+      -f $MS365_PREFIX/pfx/system.reg ]]; then
   key='HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow'
-  if "$R/ms365" exec reg query "$key" /v DisableHardwareAcceleration >/dev/null 2>&1 ||
-     "$R/ms365" exec reg add "$key" /v DisableHardwareAcceleration /t REG_DWORD /d 1 </dev/null >/dev/null; then
-    touch "$MS365_PREFIX/.ms365-ppt-video"
-  else
-    echo "Could not set the PowerPoint slide show renderer. Will retry on next launch." >&2
+  marker=$MS365_PREFIX/.ms365-ppt-video
+  if [[ -e $GE/.ms365-ppt-accelerated && $ppt_stable_gpu == 1 ]]; then
+    if [[ ! -e $marker ]]; then
+      echo accelerated > "$marker"
+    elif [[ ! -s $marker ]]; then
+      if ! "$R/ms365" exec reg query "$key" /v DisableHardwareAcceleration >/dev/null 2>&1 ||
+         "$R/ms365" exec reg delete "$key" /v DisableHardwareAcceleration /f </dev/null >/dev/null; then
+        echo accelerated > "$marker"
+      else
+        echo "Could not restore the PowerPoint slide show renderer. Will retry on next launch." >&2
+      fi
+    fi
+  elif [[ ! -e $marker ]]; then
+    if "$R/ms365" exec reg query "$key" /v DisableHardwareAcceleration >/dev/null 2>&1 ||
+       "$R/ms365" exec reg add "$key" /v DisableHardwareAcceleration /t REG_DWORD /d 1 </dev/null >/dev/null; then
+      touch "$marker"
+    else
+      echo "Could not set the PowerPoint slide show renderer. Will retry on next launch." >&2
+    fi
   fi
 fi
 
