@@ -1,4 +1,4 @@
-# Contributing
+# Contributing to Deskcask
 
 Small, focused pull requests are easiest to review. For larger changes, open an issue first. There is one maintainer, so an answer can take a while.
 

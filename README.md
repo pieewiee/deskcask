@@ -1,6 +1,8 @@
-# Microsoft 365 on Linux
+# Deskcask
 
-Scripts and Wine patches to run the Windows desktop versions of Word, Excel, PowerPoint, Outlook and OneNote on x86-64 Linux. Office is installed into its own Wine prefix and runs through GE-Proton and umu. The project is experimental.
+Microsoft 365 desktop apps on Linux.
+
+Deskcask is a set of scripts and Wine patches to run the Windows desktop versions of Word, Excel, PowerPoint, Outlook and OneNote on x86-64 Linux. Office is installed into its own Wine prefix and runs through GE-Proton and umu. The command is called `ms365`. The project is experimental.
 
 - This is an independent project. It is not affiliated with, endorsed by or supported by Microsoft. Microsoft, Microsoft 365, Office, Word, Excel, PowerPoint, Outlook, OneNote, Teams, Edge and Windows are trademarks of the Microsoft group of companies. The names are used here only to say what the software works with.
 - Microsoft Office is not included. The installer downloads it from Microsoft. You need your own Microsoft 365 subscription that covers the desktop apps, and you sign in with your account in the normal Microsoft sign-in window.
@@ -67,8 +69,8 @@ sudo pacman -S --needed git python curl tar xz unzip patch gawk procps-ng util-l
 Clone the repository to a permanent path without spaces or commas. Menu entries and some links in the prefix refer to it. Run everything as your normal user, not as root.
 
 ```sh
-git clone REPOSITORY_URL o365
-cd o365
+git clone https://github.com/pieewiee/deskcask.git
+cd deskcask
 ./ms365 test
 ./setup.sh all
 ./setup.sh wayland
