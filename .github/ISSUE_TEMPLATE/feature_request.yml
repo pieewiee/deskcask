@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest a change
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is missing?
+      description: Describe the problem before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives or workarounds you tried
+  - type: input
+    id: system
+    attributes:
+      label: Distribution, desktop and graphics card, if they matter
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you send this
+      options:
+        - label: The request does not ask for a way around Microsoft's licensing or activation.
+          required: true
+        - label: The text contains no mail contents, addresses, tokens or company data.
+          required: true

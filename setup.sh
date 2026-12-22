@@ -19,6 +19,7 @@
 #   ./setup.sh undo-teams  Remove the Teams meeting button
 #   ./setup.sh test-shaders   Check Direct2D shader reuse and time device creation
 #   ./setup.sh test-http   Test WinHTTP locally with synthetic responses
+#   ./setup.sh test-video   Test video pause, resume and packet order in a temporary prefix
 #   ./setup.sh outlook-home  Start Outlook attachment saves in the Linux home directory
 #   ./setup.sh pdf         Open Outlook PDF attachments in native Edge
 #   ./setup.sh undo-pdf    Restore Wine browser defaults for this integration
@@ -92,6 +93,33 @@ test_http() (
   "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/outlook-http-test.exe" \
     "$R/tests/outlook-http.c" -lwinhttp
   python3 "$R/tests/test_outlook_http.py"
+)
+
+# Generates a short H.264 clip with ffmpeg and plays it in a temporary Wine prefix.
+# The Office prefix is not used.
+test_video() (
+  local lib=$R/runner/$GE/files/lib wine=$R/runner/$GE/files/bin/wine d encoder found=
+  [[ -x $wine && -x $R/runner/zig/zig ]] || { echo 'Run ./setup.sh fetch first' >&2; exit 1; }
+  command -v ffmpeg >/dev/null || { echo 'test-video needs ffmpeg to generate its test clip' >&2; exit 1; }
+  mkdir -p "$R/shims/build"
+  d=$(mktemp -d "$R/shims/build/video.XXXXXX")
+  export WINEPREFIX=$d/prefix WINEDEBUG=-all WINEDLLOVERRIDES='winemenubuilder.exe=d;mscoree=d;mshtml=d'
+  trap '"${wine}server" -k 2>/dev/null || true; rm -rf -- "$d"' EXIT
+  # No B-frames, so the time stamps rise from packet to packet.
+  for encoder in libx264 libopenh264; do
+    ffmpeg -v error -nostdin -y -f lavfi -i testsrc=size=320x240:rate=30 -t 20 -an \
+      -c:v "$encoder" -bf 0 -pix_fmt yuv420p "$d/test.mp4" 2>"$d/ffmpeg.log" && { found=1; break; }
+  done
+  [[ -n $found ]] || { echo 'test-video needs ffmpeg with the libx264 or libopenh264 encoder' >&2; exit 1; }
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -municode -o "$d/video-test.exe" \
+    "$R/tests/powerpoint-video.c" -lmf -lmfplat -lmfuuid -lole32 -luuid
+  # Wine's demuxer loads the runner's own FFmpeg libraries.
+  export LD_LIBRARY_PATH="$lib/x86_64-linux-gnu:$lib/i386-linux-gnu"
+  unset DISPLAY WAYLAND_DISPLAY
+  mkdir "$WINEPREFIX"
+  "$wine" wineboot -u >/dev/null 2>&1 || { echo 'Could not create the temporary Wine prefix' >&2; exit 1; }
+  timeout 120 "$wine" "$d/video-test.exe" "Z:$d/test.mp4" 2>/dev/null
 )
 
 outlook_home() (
@@ -257,7 +285,8 @@ shims() {
   upstream
   local zig=$R/runner/zig/zig U=$R/upstream b=$R/shims/build
   export ZIG_GLOBAL_CACHE_DIR=$b/zig-cache ZIG_LOCAL_CACHE_DIR=$b/zig-local
-  [ -x "$b/venv/bin/python" ] || { python3 -m venv "$b/venv"; "$b/venv/bin/pip" -q install pefile==2024.8.26; }
+  # An interrupted setup can leave a venv without pefile. Rebuild it then.
+  "$b/venv/bin/python" -Ic 'import pefile' 2>/dev/null || { python3 -m venv --clear "$b/venv"; "$b/venv/bin/pip" -q install pefile==2024.8.26; }
   mkdir -p "$b"; cd "$b"
   "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/sppc.dll" "$U/sppc/sppc.c"
   "$b/venv/bin/python" -I "$U/ole32-shim/gen-def.py" "$R/runner/$GE/files/lib/wine/x86_64-windows/ole32.dll" "$b/ole32.def"
@@ -271,11 +300,11 @@ shims() {
     [ "$(dd if="$R/shims/$f" bs=1 skip=64 count=16 2>/dev/null)" = "Wine builtin DLL" ] || { echo "$f: missing Wine signature" >&2; exit 1; }
     printf 'ms365 native DLL' | dd of="$R/shims/$f" bs=1 seek=64 count=16 conv=notrunc 2>/dev/null
   done
-  "$zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/wintool.exe" "$R/tools/wintool.c" -lgdi32; rm -f "$R"/tools/*.pdb
+  "$zig" cc -target x86_64-windows-gnu -O2 -Wall -o "$R/tools/wintool.exe" "$R/tools/wintool.c" -lgdi32
   redraw
   powerpoint
   build_text
-  rm -f "$R"/shims/*.pdb "$R"/shims/*.lib; ls -la "$R"/shims/*.dll
+  rm -f "$R"/tools/*.pdb "$R"/shims/*.pdb "$R"/shims/*.lib; ls -la "$R"/shims/*.dll
 }
 
 wayland() {
@@ -462,6 +491,7 @@ onenote() (
 desktop() {
   [[ ! -e "$R/.testing" ]] || { echo "Desktop integration is disabled for testing checkouts" >&2; exit 1; }
   local o="$R/data/prefix/pfx/drive_c/Program Files/Microsoft Office/root/Office16"
+  [[ -d $o ]] || { echo "Install Office first" >&2; exit 1; }
   local data=${XDG_DATA_HOME:-$HOME/.local/share} n app exe name mime arg type entry
   local a="$data/applications" i="$data/icons/hicolor/256x256/apps" t g
   local -a types=() defaults=()
@@ -503,4 +533,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; teams|undo-teams) teams "$1";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,26p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; test-video) test_video;; chat) chat;; teams|undo-teams) teams "$1";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,27p "$0";; esac

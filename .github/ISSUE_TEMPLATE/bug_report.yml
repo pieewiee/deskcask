@@ -1,0 +1,118 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read "Status and limits" in the README first. Support is best effort.
+        Do not report vulnerabilities here. Use the Security tab of this repository.
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and version
+      placeholder: Fedora 45
+    validations:
+      required: true
+  - type: input
+    id: desktop
+    attributes:
+      label: Desktop and version
+      placeholder: KDE Plasma, GNOME, sway
+    validations:
+      required: true
+  - type: dropdown
+    id: session
+    attributes:
+      label: Session type
+      description: "`echo $XDG_SESSION_TYPE` shows it."
+      options:
+        - Wayland
+        - X11
+        - Remote desktop
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and driver version
+      description: List all cards on computers with more than one.
+      placeholder: Intel Iris Xe, Mesa 26.2
+    validations:
+      required: true
+  - type: input
+    id: office
+    attributes:
+      label: Office build and edition
+      description: "`./ms365 status` shows the edition and the pinned build. File > Account in Word shows the installed build."
+      placeholder: 16.0.20625.20206, O365HomePremRetail
+    validations:
+      required: true
+  - type: input
+    id: runner
+    attributes:
+      label: Runner version
+      description: The first line of `./ms365 doctor`. Name changes to versions.env and local extensions.
+      placeholder: GE-Proton11-7, umu 1.4.4
+    validations:
+      required: true
+  - type: dropdown
+    id: app
+    attributes:
+      label: Where does it happen?
+      multiple: true
+      options:
+        - Word
+        - Excel
+        - PowerPoint
+        - Outlook
+        - OneNote
+        - Setup or Wine build
+        - Office installation
+        - Sign-in
+        - Backup, rollback or testing
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a new, empty document if you can. Do not attach real documents or mail.
+      placeholder: |
+        1. ./ms365 run word
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual result
+      description: Say how often it happens and whether it worked before.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of ./ms365 doctor
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: |
+        Post only the lines that matter and read them before posting. Wine and Office logs can contain your user name, paths, mail addresses, document names and sign-in tokens.
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Private data
+      options:
+        - label: I checked that the text, logs and screenshots contain no mail contents, addresses, tokens or company data.
+          required: true

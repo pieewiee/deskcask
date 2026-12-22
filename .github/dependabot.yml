@@ -1,0 +1,8 @@
+# Keep the pinned action commits current. The runner, compiler and Wine pins
+# in versions.env need a manual update and a test with Office.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

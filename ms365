@@ -60,7 +60,7 @@ else
 fi
 GE=$R/runner/$GE
 export PATH="$R/tools:$R/runner/umu:$PATH"
-export MS365_CLI=ms365 MS365_HOME="$R/data"
+export MS365_CLI=$0 MS365_HOME="$R/data"
 export MS365_PROTON_GE="$GE" MS365_PROTOSODA="$GE"
 export MS365_SPPC_SHIM="$R/shims/sppc.dll" MS365_UIA_SHIM="$R/shims/ms365uia.dll" MS365_D2D1_DLL="$R/shims/d2d1.dll"
 export MS365_OLE32_SHIM_GE="$R/shims/ole32.dll" MS365_OLE32_SHIM_SODA="$R/shims/ole32.dll"
@@ -272,7 +272,10 @@ if [[ ${1:-} == test-text || ( ${1:-} == run && ${2:-} == onenote && -f $R/shims
     touch "$MS365_PREFIX/.ms365-text"
   fi
   if [[ ${1:-} == test-text ]]; then
-    exec "$R/ms365" exec "$R/tools/word-segmenter-test.exe"
+    # The output of the test does not reach this terminal. Its exit code does.
+    "$R/ms365" exec "$R/tools/word-segmenter-test.exe" || exit
+    echo "Word segmenter test passed"
+    exit
   fi
 fi
 

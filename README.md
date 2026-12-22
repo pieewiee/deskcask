@@ -1,34 +1,137 @@
 # Microsoft 365 on Linux
 
-Run desktop Word, Excel, PowerPoint, Outlook and OneNote in a dedicated Wine prefix on x86-64 Linux. The launcher uses GE-Proton and umu. This is an experimental setup developed on a Fedora-based KDE desktop with XWayland.
+Scripts and Wine patches to run the Windows desktop versions of Word, Excel, PowerPoint, Outlook and OneNote on x86-64 Linux. Office is installed into its own Wine prefix and runs through GE-Proton and umu. The project is experimental.
 
-The repository contains build scripts, Wine patches and maintenance utilities. Office, the runtime, user data and machine-specific sign-in integrations stay on the local machine. You need a valid Office license. A fresh clone will not reproduce an existing managed-device sign-in.
+- This is an independent project. It is not affiliated with, endorsed by or supported by Microsoft. Microsoft, Microsoft 365, Office, Word, Excel, PowerPoint, Outlook, OneNote, Teams, Edge and Windows are trademarks of the Microsoft group of companies. The names are used here only to say what the software works with.
+- Microsoft Office is not included. The installer downloads it from Microsoft. You need your own Microsoft 365 subscription that covers the desktop apps, and you sign in with your account in the normal Microsoft sign-in window.
+- The project contains no product keys and does not bypass activation. See [Licensing and activation](#licensing-and-activation) for what the licensing shim does.
+- `./ms365 install` runs Microsoft's installer with `AcceptEULA="TRUE"` and lets Winetricks install Microsoft components without further questions. By running it you accept Microsoft's license terms. Read them first.
 
-## Build a new installation
+## Status and limits
 
-Use a permanent checkout path without spaces. The desktop shortcuts and some Wine symlinks refer to it. Allow several gigabytes for Office and additional space for the Steam Runtime SDK, the Wine build and backups.
+Tested by the maintainer:
 
-Install Bash, Git, Python 3 with venv and pip, curl, tar, xz, unzip, patch, GNU coreutils, procps, util-linux and rootless Podman. Desktop integration also uses wrestool and ImageMagick. The runner includes Winetricks.
+| Area | Tested |
+| --- | --- |
+| Distribution | Fedora 45 |
+| Desktop | KDE Plasma on Wayland, most apps through XWayland, OneNote with Wine's Wayland driver |
+| Graphics | Intel on one computer, NVIDIA on another |
+| Subscriptions | one Home (`O365HomePremRetail`), one ProPlus (`O365ProPlusRetail`) |
+| Office | build 16.0.20625.20206, 64-bit, German interface |
+
+Everything else is untested, including other desktops and AMD graphics. On Ubuntu 26.04 and Arch Linux only the first steps were checked, in a container or virtual machine: the offline tests, `./setup.sh all` and an empty prefix. The Wine build and Office have not been tried there.
+
+Known problems:
+
+- With NVIDIA graphics the driver can lose the Vulkan device during an accelerated PowerPoint slide show. On computers with an NVIDIA card the launcher therefore uses software rendering for slide shows, which drops frames when text fades in over a video.
+- Outlook can draw some areas black for a moment, for example the calendar preview of an invitation. A helper detects and repaints them, so short artifacts remain possible. The latest fixes for this were tested on Intel graphics only.
+- OneNote can show black lists or a black page on X11. It needs the patched Wayland driver.
+- Organizations that only admit managed or compliant devices will probably refuse the sign-in. This repository has no solution for that.
+- Office does not update itself in this setup. The build is pinned in `versions.env`, and automatic updates are turned off. Security fixes arrive only when you install a newer build.
+- Teams, OneDrive, Access and Publisher are not installed.
+
+There is one maintainer. Support is best effort, and there is no warranty. Keep backups, and do not rely on this setup as your only way to open important documents.
+
+## Quick start
+
+### Requirements
+
+- An x86-64 computer with a graphics driver that supports Vulkan.
+- About 12 GB for the runner, the build tree, the Steam Runtime and the build container. Office comes on top. Its download is kept in `data/odt` next to the installed copy, so plan for at least 25 GB in total.
+- Bash, Git, Python 3 with venv and pip, curl, tar, xz, unzip, patch, awk, GNU coreutils, diffutils, findutils, gzip, procps, util-linux and rootless Podman. Podman needs entries for your user in `/etc/subuid` and `/etc/subgid`.
+- For menu entries and icons also wrestool, ImageMagick 7, `update-mime-database` and `update-desktop-database`. File associations also need `gio`.
+
+On Fedora:
 
 ```sh
+sudo dnf install git python3 python3-pip curl tar xz unzip patch gawk procps-ng util-linux podman \
+  icoutils ImageMagick shared-mime-info desktop-file-utils glib2
+```
+
+On Ubuntu 26.04 (`bubblewrap` is needed because AppArmor blocks the copy inside the Steam Runtime):
+
+```sh
+sudo apt install git python3 python3-venv curl tar xz-utils unzip patch gawk procps util-linux podman \
+  bubblewrap icoutils imagemagick shared-mime-info desktop-file-utils libglib2.0-bin
+```
+
+On Arch Linux:
+
+```sh
+sudo pacman -S --needed git python curl tar xz unzip patch gawk procps-ng util-linux podman \
+  icoutils imagemagick shared-mime-info desktop-file-utils glib2
+```
+
+### Install
+
+Clone the repository to a permanent path without spaces or commas. Menu entries and some links in the prefix refer to it. Run everything as your normal user, not as root.
+
+```sh
+git clone REPOSITORY_URL o365
+cd o365
 ./ms365 test
 ./setup.sh all
 ./setup.sh wayland
-./ms365 install
+MS365_LANG=en-us MS365_PRODUCT=O365HomePremRetail ./ms365 install
 ./ms365 doctor
-./ms365 status
 ./ms365 run word
 ```
 
-For a new Microsoft 365 Personal (Single) installation, use `MS365_PRODUCT=O365HomePremRetail ./ms365 install` for the install step. The default is `O365ProPlusRetail`. The launcher reads the installed Home, Business or ProPlus product ID from the Wine prefix for subsequent launches, status checks and repairs. An explicit `MS365_PRODUCT` takes precedence. Changing the variable alone does not convert an existing installation. Use a separate prefix when switching editions and keep a backup until you have verified sign-in and your documents.
+| Command | What it does |
+| --- | --- |
+| `./ms365 test` | Runs offline checks. Downloads nothing. |
+| `./setup.sh all` | Downloads the pinned upstream installer, GE-Proton, umu, Zig and a font, takes a Direct2D library from Fedora's Wine package in a Podman container, then builds the compatibility libraries. |
+| `./setup.sh wayland` | Builds the patched Wine libraries in a Podman container. The container image alone takes 7 GB. This step is required on X11 too. |
+| `./ms365 install` | Creates the prefix in `data/prefix`, installs fonts, WebView2 and other Microsoft components, then downloads and installs Office. Leave the installer window alone until it closes. |
+| `./ms365 doctor` | Checks the tools, the runner, the built files and whether Office is installed. `./ms365 status` lists the installed apps. |
 
-The Wine build step is required even on X11. It builds the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase, VBScript, OLE32 and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
+Choose two values for the install step:
 
-Run `./setup.sh desktop` once the apps work. It writes menu entries, icons and the launcher link in `~/.local/bin`. The default Office language is German. Set `MS365_LANG=en-us` consistently during installation and use for an English Office installation.
+- `MS365_PRODUCT` must match your subscription. Use `O365HomePremRetail` for Microsoft 365 Personal and Family, `O365BusinessRetail` for Apps for business and `O365ProPlusRetail` for Apps for enterprise. The default is `O365ProPlusRetail`. `O365BusinessRetail` is accepted by the launcher but has not been tested.
+- `MS365_LANG` sets the Office language. The default is German (`de-de`).
+
+Set both again if you have to repeat the install step.
+
+### Sign in and finish
+
+Word offers to sign in on the first start. Use the account that holds your subscription. The sign-in page runs in Microsoft's WebView2.
+
+Once the apps work, run `./setup.sh desktop`. It writes menu entries, icons and the launcher link in `~/.local/bin`.
+
+### Remove
+
+Run `./ms365 kill`, then delete the checkout. This also deletes the local mail cache, all Office settings and the backups in `backups/`. If you ran `./setup.sh desktop`, also delete `ms365-*.desktop` in `~/.local/share/applications`, the `ms365-*.png` icons in `~/.local/share/icons/hicolor/256x256/apps`, `~/.local/share/mime/packages/ms365-mime.xml` and `~/.local/bin/ms365`. The Steam Runtime in `~/.local/share/umu` is shared with other programs that use umu.
+
+## Licensing and activation
+
+Office licenses itself from the account you sign in with. The launcher selects this account-based mode (`LicensingNext`) in the registry of the prefix, because the older mode depends on the Windows Software Protection Platform, which Wine does not implement. Microsoft's servers decide whether the account has a subscription. What Office does here without a subscription has not been tested.
+
+Office still calls the Software Protection Platform library `sppc.dll`. Many functions in Wine's version abort the program. The replacement comes from the [upstream project](https://github.com/Tombert/office365_flake), file `sppc/sppc.c`.
+
+What it does:
+
+- It stores the license files that the Office installer hands over, under `C:\ProgramData\ms365-spp` in the prefix, and answers questions about products and policies from these files.
+- It reports the products as installed and not activated. No code path returns the status "licensed".
+- It honors the grace period that Office's own license files define for a new installation, five days according to the source comments. The first use starts the timer. When the period is over, the right to run is refused.
+
+What it does not do:
+
+- It contains no keys or licenses, contacts no server and does not imitate an activation server.
+- It refuses product keys and creates no installation IDs for offline activation. Volume license keys (MAK, KMS) do not work.
+
+Some calls are placeholders that return success without doing anything. This includes the calls that start or confirm an activation. The local genuine check always answers "genuine", and the authentication result returns the data that Office passed in. None of them changes the license status described above.
+
+## Installation details
+
+`./ms365 status` shows the configured product and the installed apps. The launcher reads the installed Home, Business or ProPlus product ID from the Wine prefix for subsequent launches, status checks and repairs. An explicit `MS365_PRODUCT` takes precedence. Changing the variable alone does not convert an existing installation. Use a separate prefix when switching editions and keep a backup until you have verified sign-in and your documents.
+
+The repository contains build scripts, Wine patches and maintenance utilities. Office, the runtime, user data and machine-specific sign-in integrations stay on the local machine. A fresh clone will not reproduce an existing managed-device sign-in.
+
+The Wine build step produces the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase, VBScript, OLE32, the Media Foundation libraries for PowerPoint video, Direct2D for OneNote and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
 
 ### File associations
 
-Run `./setup.sh associations` to install the menu entries and make Microsoft 365 the default for the following files in your Linux user account. This requires `gio`, `update-desktop-database` and `update-mime-database`. The regular `./setup.sh desktop` command registers support without changing defaults.
+Run `./setup.sh associations` to install the menu entries and make Microsoft 365 the default for the following files in your Linux user account. This requires `gio`. The regular `./setup.sh desktop` command registers support without changing defaults.
 
 | Application | Extensions |
 | --- | --- |
@@ -78,6 +181,8 @@ Further faults could freeze or garble an accelerated slide show:
 On an existing build, close Office, run `./setup.sh powerpoint-video` and restart PowerPoint. New builds include this step in `./setup.sh wayland`. With all fixes in place, slide shows use PowerPoint's accelerated renderer, except on computers with an NVIDIA card. There the driver can drop the Vulkan device during a slide show (`VK_ERROR_DEVICE_LOST` in the DXVK log), which freezes the picture, so the launcher keeps software rendering. DXVK 3.2.1 did not change that with driver 580.178.04. Software rendering drops frames whenever text fades in over a video. Earlier versions of the launcher set `DisableHardwareAcceleration=1` under `HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow`. The launcher removes that value once on the next launch and leaves later changes alone. Without the rebuilt files it still falls back to software rendering.
 
 Test by advancing from the preceding slide with Presenter View enabled. Check for actual motion on the audience screen and a stable preview and notes on the presenter screen. The preview may display a still while the audience sees the video. A running playback timer alone does not confirm visible motion.
+
+`./setup.sh test-video` checks pause, resume and packet order in Wine's media libraries with a generated clip and a temporary prefix. It does not start PowerPoint and does not cover the renderer. It needs `ffmpeg` with the libx264 or libopenh264 encoder and fails on a runner without the video patches.
 
 For comparison, fully exit PowerPoint and run `MS365_PPT_VIDEO=0 ./ms365 run powerpoint` to skip the PowerPoint-specific video handling and first-run configuration. The other Wine fixes stay active. This preserves existing settings. To choose software rendering yourself, use PowerPoint's advanced display options or run `./ms365 exec reg add 'HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow' /v DisableHardwareAcceleration /t REG_DWORD /d 1 /f` with PowerPoint closed.
 
@@ -267,8 +372,40 @@ Before adopting an upgrade, open two apps together, drag a maximized window, rel
 ## Maintaining the sources
 
 - `versions.env` pins the Office build, GE-Proton, umu, Zig, the upstream installer and the Wine sources for OneNote. Update `downloads.sha256` alongside the four cached archives. Use a fresh checkout for runner changes. Check the Wine build tag and revalidate all patches.
-- `./setup.sh upstream` fetches the pinned revision of [office365_flake](https://github.com/Tombert/office365_flake). Existing changes are preserved. Direct2D comes from the Fedora 45 Wine package. Fedora packages, Office downloads and the Steam runtime may change independently.
+- `./setup.sh upstream` fetches the pinned revision of [office365_flake](https://github.com/Tombert/office365_flake). Existing changes are preserved. Direct2D comes from the Fedora 45 Wine package, last checked with 11.23-1.fc45. Its version is not pinned and it has no checksum here. Fedora packages, Office downloads and the Steam runtime may change independently.
 - `./ms365 test` runs offline shell checks, a monitor layout check and maintenance tests with disposable data. `./ms365 doctor` verifies local prerequisites and expected files. It does not open Office.
 - Git ignores new files by default. Review each new source before adding an explicit exception to `.gitignore`. Never force-add a prefix, a backup, registry exports, logs, binaries or local configuration. Avoid `git clean -fdx` here because it would remove ignored user data.
 
-Wine source files and patches retain their upstream notices. See [LGPL 2.1](LICENSES/LGPL-2.1.txt) and the [Wine project](https://www.winehq.org/). Third-party software remains subject to its own licensing terms.
+## Contributing and security
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and patches and [SECURITY.md](SECURITY.md) for reporting vulnerabilities. Never post mail contents, addresses, tokens or company data in an issue.
+
+## License
+
+The project's own code is free software under the GNU Lesser General Public License, version 2.1 or (at your option) any later version, like Wine. See [LICENSE](LICENSE). It comes without any warranty.
+
+In this repository:
+
+| Files | License |
+| --- | --- |
+| Scripts, tools, tests, documentation and other files not listed below | LGPL-2.1-or-later |
+| `patches/*.patch` and `patches/*.diff` for Wine | LGPL-2.1-or-later, derived from [Wine](https://www.winehq.org/) and the GE-Proton changes to it |
+| `patches/windows.web/` | LGPL-2.1-or-later, Wine source with its original copyright notices |
+| `patches/shim-passive-instance.diff` | LGPL-2.1-or-later, derived from [office365_flake](https://github.com/Tombert/office365_flake), Copyright (C) 2026 Thomas Gebert |
+
+Downloaded by `setup.sh` or the installer, not part of this repository:
+
+| Component | License |
+| --- | --- |
+| office365_flake (installer script and shims) | LGPL-2.1-or-later |
+| GE-Proton | Wine and vkd3d-proton LGPL-2.1, DXVK zlib, Proton scripts BSD-3-Clause, others in its `LICENSE` file |
+| Direct2D from Wine and the Fedora `wine-core` package | LGPL-2.1-or-later |
+| umu-launcher | GPL-3.0. `tools/umu-run` loads its modules, so the two run together under GPL-3.0 terms. |
+| Winetricks (inside GE-Proton) | LGPL-2.1-or-later |
+| Zig compiler | MIT |
+| pefile | MIT |
+| Selawik fonts | SIL Open Font License 1.1 |
+| Steam Runtime and its SDK image | many packages with their own licenses |
+| Microsoft Office, Office Deployment Tool, WebView2, core fonts, MSXML, RichEdit and GDI+ | proprietary, Microsoft's terms apply |
+
+Microsoft Office is not included and not covered by the license of this project. You need your own license for it.
