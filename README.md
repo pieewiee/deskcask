@@ -285,15 +285,21 @@ key='HKCU\Software\Microsoft\Office\16.0\Common\ContactCard'
 
 ### Teams meetings from Outlook
 
-Microsoft's Teams add-in for Outlook needs the Windows Teams client, so new meetings have no Teams button here. With a Linux Teams app registered for `msteams:` links, such as Teams Companion, run `./setup.sh teams` and restart Outlook. The appointment window then shows **Teams meeting** (**Teams-Besprechung**).
+Microsoft's Teams add-in for Outlook needs the Windows Teams client, so new meetings have no Teams button here. With a Linux Teams app registered for `msteams:` links, run `./setup.sh teams` and restart Outlook. The appointment window then shows **Teams meeting** (**Teams-Besprechung**).
 
-1. Fill in the meeting in Outlook and click the button. Teams opens its form for a new meeting with subject, time, attendees and text.
-2. Check the form and send it from Teams. Teams creates the join link, and the meeting appears in the Outlook calendar after the next sync.
-3. Close the Outlook draft without sending it. Otherwise the attendees get two invitations.
+Fill in subject and time, click the button and keep the window open. After about 15 to 30 seconds the invitation contains Microsoft's text with join link, meeting ID and dial-in numbers. Then send it from Outlook as usual. The button itself sends nothing.
 
-The button sends nothing itself and stores nothing. It uses the [new meeting link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-workflow) documented by Microsoft, which has no parameters for a location or a recurrence. Outlook names these, unresolved attendees and texts that are too long, so you can add them in Teams.
+Teams creates the meeting. The add-in opens a [new meeting link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-workflow) with only the subject and the time. The Teams app saves an entry without attendees, Exchange syncs it to Outlook, and the add-in copies text and meeting data into the open appointment. It then moves the entry to Deleted Items. The join link stays valid.
 
-`tools/outlook-teams.c` is a small COM add-in that runs inside Outlook and reads only the open appointment, only after a click. Its class is registered for the whole prefix, because Wine does not find per-user classes through `HKEY_CLASSES_ROOT`. `./setup.sh undo-teams` removes it.
+- Teams Companion saves the entry in the background. In other Teams apps, the form opens and you click **Save** there. Don't add attendees in that form.
+- The add-in accepts only an entry with the same subject and time, no attendees and a Teams join link that was not in Outlook at the click. It waits up to ten minutes. If no link arrives, it says so.
+- During a call or screen share, Teams Companion doesn't create meetings, because loading Teams again can disturb the microphone. Outlook then says so.
+- For a background save, the add-in puts a one-time file with the exact link into `~/.local/state/teams-companion/meetings`, a private folder that Teams Companion creates. Without that file, a link only opens the form. A web page or message can't save meetings this way.
+- Teams doesn't learn about later changes in Outlook. The link still works after you move or cancel the appointment, but Teams keeps the old time. All dates of a series share one link.
+- Teams doesn't know the attendees you invite in Outlook. If your lobby setting admits only invited people, they may wait in the lobby. You can change this under **Meeting options** in the invitation.
+- Microsoft lets the link of a single meeting [expire 60 days](https://learn.microsoft.com/en-us/microsoftteams/limits-specifications-teams) after its scheduled time.
+
+`tools/outlook-teams.c` is a small COM add-in that runs inside Outlook. After a click it reads the open appointment and the newest calendar entries. Its class is registered for the whole prefix, because Wine does not find per-user classes through `HKEY_CLASSES_ROOT`. `./setup.sh undo-teams` removes it.
 
 ### Outlook rendering
 

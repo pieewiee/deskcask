@@ -236,7 +236,7 @@ teams() (
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
   # The Windows headers declare the exported functions without dllexport.
   local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -Wno-dll-attribute-on-redeclaration)
-  local libs=(-lshell32 -ladvapi32 -luser32 -loleaut32 -lole32 -luuid)
+  local libs=(-lshell32 -ladvapi32 -luser32 -loleacc -loleaut32 -lole32 -luuid)
   "${compiler[@]}" -o "$R/tools/outlook-teams-test.exe" "$R/tests/outlook-teams.c" "${libs[@]}"
   "$R/ms365" exec "$R/tools/outlook-teams-test.exe"
   "${compiler[@]}" -s -shared -o "$R/tools/ms365teams.dll" "$R/tools/outlook-teams.c" "${libs[@]}"
