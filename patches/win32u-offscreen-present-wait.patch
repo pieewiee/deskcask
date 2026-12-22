@@ -1,0 +1,89 @@
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -353,6 +353,9 @@
+     struct wine_managed_swapchain *managed; /* non-NULL => Wine owns the swapchain images */
+     BOOL client_active;             /* client-surface activation was committed */
+     BOOL native_presenter;          /* swapchain presents through host WSI */
++    VkSwapchainCreateFlagsKHR flags; /* host creation flags */
++    UINT copy_wait_timeouts;        /* presents in a row that did not complete in time */
++    BOOL copy_wait_works;           /* host has reported a completed present */
+ 
+     /* fs hack data below */
+     UINT fshack_dpi;
+@@ -5182,6 +5185,7 @@
+         ReadAcquire( &surface->client->presentation_generation );
+     surface->swapchain = swapchain;
+     swapchain->extents = create_info->imageExtent;
++    swapchain->flags = create_info_host.flags;
+     instance->p_insert_object( instance, &swapchain->obj.obj );
+ 
+     if (swapchain->fshack_dpi)
+@@ -6197,6 +6201,59 @@
+     return NULL;
+ }
+ 
++/* The host only queues a present, but an offscreen client surface is copied to its toplevel right
++ * afterwards. The copy could still see the previous frame, or a black window if there was none, and
++ * nothing repeats it for applications that present a single frame. Wait until the frame has arrived. */
++static void wait_offscreen_present( struct vulkan_device *device, struct swapchain *swapchain,
++                                    const VkPresentInfoKHR *present_info, uint32_t index )
++{
++    /* A present can also stall while the window is minimized. Wait less until one completes again. */
++    const uint64_t timeout = (swapchain->copy_wait_timeouts ? 20 : 100) * 1000000ull;
++    const VkBaseInStructure *header;
++    VkResult res = VK_NOT_READY;
++
++    if (!ReadAcquire( &swapchain->surface->client->offscreen )) return;
++    /* do not stall every frame if the host never reports completion */
++    if (!swapchain->copy_wait_works && swapchain->copy_wait_timeouts >= 5) return;
++
++    for (header = present_info->pNext; header && res == VK_NOT_READY; header = header->pNext)
++    {
++        if (header->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR &&
++            device->extensions.has_VK_KHR_present_wait2 &&
++            (swapchain->flags & VK_SWAPCHAIN_CREATE_PRESENT_WAIT_2_BIT_KHR))
++        {
++            const VkPresentId2KHR *ids = (const VkPresentId2KHR *)header;
++            VkPresentWait2InfoKHR info = {.sType = VK_STRUCTURE_TYPE_PRESENT_WAIT_2_INFO_KHR, .timeout = timeout};
++
++            if (index >= ids->swapchainCount || !ids->pPresentIds) continue;
++            if (!(info.presentId = ids->pPresentIds[index])) continue;
++            res = device->p_vkWaitForPresent2KHR( device->host.device, swapchain->obj.host.swapchain, &info );
++        }
++        else if (header->sType == VK_STRUCTURE_TYPE_PRESENT_ID_KHR &&
++                 device->extensions.has_VK_KHR_present_wait)
++        {
++            const VkPresentIdKHR *ids = (const VkPresentIdKHR *)header;
++
++            if (index >= ids->swapchainCount || !ids->pPresentIds || !ids->pPresentIds[index]) continue;
++            res = device->p_vkWaitForPresentKHR( device->host.device, swapchain->obj.host.swapchain,
++                                                 ids->pPresentIds[index], timeout );
++        }
++    }
++
++    TRACE( "hwnd %p swapchain %p res %d\n", swapchain->surface->hwnd, swapchain, res );
++    if (res == VK_TIMEOUT)
++    {
++        swapchain->copy_wait_timeouts++;
++        WARN( "hwnd %p present did not complete in time, %u in a row\n", swapchain->surface->hwnd,
++              swapchain->copy_wait_timeouts );
++    }
++    else if (res >= VK_SUCCESS && res != VK_NOT_READY)
++    {
++        swapchain->copy_wait_timeouts = 0;
++        swapchain->copy_wait_works = TRUE;
++    }
++}
++
+ static VkResult win32u_vkQueuePresentKHR( VkQueue client_queue, const VkPresentInfoKHR *client_present_info )
+ {
+     VkPresentInfoKHR present_info_data = *client_present_info;
+@@ -6428,6 +6485,8 @@
+         struct surface *surface = swapchain->surface;
+         RECT client_rect;
+ 
++        if (!swapchain->managed && swapchain_res >= VK_SUCCESS)
++            wait_offscreen_present( device, swapchain, present_info, i );
+         if (!swapchain->managed || !swapchain->managed->discard)
+             client_surface_present( surface->client );
+ 

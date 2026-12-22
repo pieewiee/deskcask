@@ -165,6 +165,13 @@ key='HKCU\Software\Microsoft\Office\16.0\Common\ContactCard'
 
 ### Outlook rendering
 
+Two Wine patches fix how Outlook's windows reach an X11 screen, including XWayland:
+
+- Outlook draws the message list header, folder pane, calendar preview and other controls through Vulkan into hidden windows, and Wine copies the result to the visible window. Wine copied right after queuing a frame, often before the driver had delivered it. A control that draws a single frame after a restore then stayed black. `win32u-offscreen-present-wait.patch` waits up to 100 ms for the frame. If a driver never confirms frames, Wine stops waiting for that surface after a few attempts.
+- A maximized Outlook window extends 4 pixels past each screen edge and carries a window region. Wine sized the X11 window without that border but still drew with it, so the contents moved by 4 pixels, with a stale frame at the top left and a cut-off status bar. `wine-maximized-region.patch` uses the same rectangle for both.
+
+On an existing build, run `./setup.sh display` and restart all Office apps. New builds include both patches in `./setup.sh wayland`. The repaint helper described below handles artifacts with other causes, such as controls that Outlook itself draws black.
+
 Wine Direct2D compiles the same six shaders each time it creates a device. The Outlook launcher enables a process-local cache in the patched D3DCompiler 47. It checks the source bytes and compilation parameters, returns independent copies and writes nothing to disk. Run `./setup.sh test-shaders` to verify cache hits and compare device creation times. To disable reuse, fully exit Outlook and run `MS365_OUTLOOK_SHADER_CACHE=0 ./ms365 run outlook`.
 
 With the mail list visible, `./ms365 redraw benchmark` requests ten synchronous repaints and reports the median and range. Keep the same message, pane layout and window size when comparing runs. The measurement includes the window's response to a follow-up message. It does not time server access or frame delivery over RDP.
@@ -173,7 +180,7 @@ A separate helper checks for black areas in the message list header, folder pane
 
 A black ribbon in a separate read window can trigger a full repaint. Draft windows get a targeted ribbon repair even while focus is in the address fields. If the Send button also appears black, the helper refreshes the header controls and requests a 2 × 2 pixel repaint in the editor. It never presses the button.
 
-For meeting invitations, the calendar preview (`DayViewWnd`) can go black after a successful initial paint. The helper checks for solid black rectangles every 40 ms for the first 400 ms after the preview appears, then returns to the regular schedule. Affected previews need a background erase as well as a repaint. The helper limits both operations to the preview inside the message dialog. It leaves the main calendar alone.
+For meeting invitations, Outlook can draw the calendar preview (`DayViewWnd`) as a black area first and sometimes never follows up, most often when the invitation opens in its own window. The helper checks for solid black rectangles every 40 ms for the first 1.6 seconds after the preview appears, then returns to the regular schedule. It tries up to five times with growing pauses, because the calendar may still be loading. Affected previews need a background erase as well as a repaint. The helper limits both operations to the preview inside the message dialog. It leaves the main calendar alone. In the dark theme the scrollbar next to the message text can stay white after a message opens. The helper repaints it.
 
 The reading pane can show repeated bands during rapid scroll reversals. The helper samples the Word view's scrollbar position every 80 ms with a bounded wait. A position change requests a repaint of the message body only. A new view, changed scrollbar range or changed page size establishes a new baseline. This workaround can still leave a brief artifact between samples. It does not inspect the body pixels or install an input hook.
 

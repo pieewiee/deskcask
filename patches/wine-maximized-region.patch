@@ -1,0 +1,85 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2096,9 +2096,12 @@
+     HRGN region, shape = 0;
+     DWORD ex_style;
+     RECT visible;
++    POINT offset;
+ 
+     if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+     surface = win->surface;
++    offset.x = win->rects.window.left - win->rects.visible.left;
++    offset.y = win->rects.window.top - win->rects.visible.top;
+     ex_style = win->dwExStyle;
+     if (surface) window_surface_add_ref( surface );
+     release_win_ptr( win );
+@@ -2110,6 +2113,7 @@
+     if (shape)
+     {
+         region = NtGdiCreateRectRgn( 0, 0, visible.right - visible.left, visible.bottom - visible.top );
++        NtGdiOffsetRgn( shape, offset.x, offset.y );
+         NtGdiCombineRgn( shape, shape, region, RGN_AND );
+         if (ex_style & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
+         NtGdiDeleteObjectApp( region );
+@@ -2210,7 +2214,10 @@
+     RECT visible_rect, rect = {0};
+ 
+     if (get_present_rect( hwnd, &rect, get_thread_dpi() )) return rect;
+-    if (IsRectEmpty( &rects->window ) || EqualRect( &rects->window, &rects->client ) || shaped || !decorated_mode) return rects->window;
++    if (IsRectEmpty( &rects->window ) || EqualRect( &rects->window, &rects->client ) || !decorated_mode) return rects->window;
++    /* A maximized window keeps its borders outside the work area, where a window manager would not
++     * place it. Leave them out for windows with a region too, or the contents end up shifted. */
++    if (shaped && !((style & WS_MAXIMIZE) && is_frameless_window( hwnd, style, ex_style, rects ))) return rects->window;
+     /* Kept borders are non-client space; present only the client area. */
+     if (is_frameless_window( hwnd, style, ex_style, rects )) return rects->client;
+     if (!user_driver->pGetWindowStyleMasks( hwnd, style, ex_style, &style_mask, &ex_style_mask )) return rects->window;
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2146,6 +2146,13 @@
+         *state_cmd = window_update_client_state( data );
+         *swp_flags = window_update_client_config( data );
+         *rect = window_rect_from_visible( &data->rects, data->current_state.rect );
++        if (LOWORD(*state_cmd) == SC_RESTORE)
++        {
++            /* still maximized after being minimized, keep the previous normal position */
++            if (data->current_state.net_wm_state & (1 << NET_WM_STATE_MAXIMIZED)) SetRectEmpty( rect );
++            /* only maximized windows with a region leave out their borders */
++            else if (data->shaped) *rect = data->current_state.rect;
++        }
+         resize_edge = data->resize_edge;
+         sizing = !*state_cmd && *swp_flags && !(*swp_flags & (SWP_NOSIZE | SWP_NOSENDCHANGING)) &&
+                  !data->is_fullscreen && !data->embedded;
+@@ -3845,19 +3852,23 @@
+ #ifdef HAVE_LIBXSHAPE
+         if (IsRectEmpty( &old_rects.window ) != IsRectEmpty( &new_rects->window ))
+             sync_empty_window_shape( data, surface );
+-        if (data->shaped)
+-        {
+-            int old_x_offset = old_rects.window.left - old_rects.visible.left;
+-            int old_y_offset = old_rects.window.top - old_rects.visible.top;
+-            int new_x_offset = new_rects->window.left - new_rects->visible.left;
+-            int new_y_offset = new_rects->window.top - new_rects->visible.top;
+-            if (old_x_offset != new_x_offset || old_y_offset != new_y_offset)
+-                XShapeOffsetShape( data->display, data->whole_window, ShapeBounding,
+-                                   new_x_offset - old_x_offset, new_y_offset - old_y_offset );
+-        }
+ #endif
+     }
+ 
++#ifdef HAVE_LIBXSHAPE
++    /* maximized windows may leave out their borders, keep the region aligned with the contents */
++    if (data->shaped)
++    {
++        int old_x_offset = old_rects.window.left - old_rects.visible.left;
++        int old_y_offset = old_rects.window.top - old_rects.visible.top;
++        int new_x_offset = new_rects->window.left - new_rects->visible.left;
++        int new_y_offset = new_rects->window.top - new_rects->visible.top;
++        if (old_x_offset != new_x_offset || old_y_offset != new_y_offset)
++            XShapeOffsetShape( data->display, data->whole_window, ShapeBounding,
++                               new_x_offset - old_x_offset, new_y_offset - old_y_offset );
++    }
++#endif
++
+     window_set_wm_state( data, get_desired_wm_state( new_style, new_rects ), activate );
+     if (!data->wm_state_serial && data->pending_state.wm_state != WithdrawnState)
+     {

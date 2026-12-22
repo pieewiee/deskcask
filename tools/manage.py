@@ -48,7 +48,13 @@ def doctor():
                  "tools/outlook-redraw.exe", "data/prefix/pfx/system.reg"):
         if not (ROOT / item).is_file():
             problems.append(f"Missing {item}")
+    office = ROOT / "data/prefix/pfx/drive_c/Program Files/Microsoft Office/root/Office16"
+    if (ROOT / "data/prefix/pfx/system.reg").is_file() and not any(
+            (office / f"{app}.EXE").is_file() for app in ("WINWORD", "EXCEL", "POWERPNT", "OUTLOOK", "ONENOTE")):
+        problems.append("Office is not installed. Run ./ms365 install")
     wine = ROOT / "runner" / v["GE"] / "files/lib/wine"
+    if not all((wine / f"x86_64-unix/{name}.so.orig").is_file() for name in ("win32u", "winex11")):
+        problems.append("Patched Wine libraries missing. Run ./setup.sh wayland")
     d2d = wine / "x86_64-windows/d2d1.dll"
     if not d2d.is_file() or not d2d.with_suffix(".dll.orig").is_file():
         print("OneNote Direct2D fix missing. Run ./setup.sh onenote after preparing Wine.")

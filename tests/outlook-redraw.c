@@ -196,9 +196,9 @@ int main(void)
     ReleaseDC(day,dc);
     CHECK(!black_box(day));
     on_event(NULL,EVENT_OBJECT_SHOW,day,OBJID_WINDOW,0,0,0);
-    CHECK(preview_timer && preview_ticks==10 && !restores);
+    CHECK(preview_timer && preview_ticks==40 && !restores);
     for (int i=0;i<4;i++) check_new_preview();
-    CHECK(preview_ticks==6 && details_repaired==3);
+    CHECK(preview_ticks==36 && details_repaired==3);
     dc=GetDC(day);
     CHECK(FillRect(dc,&block,GetStockObject(BLACK_BRUSH)));
     ReleaseDC(day,dc);
@@ -206,9 +206,9 @@ int main(void)
     ValidateRect(day,NULL);
     ValidateRect(root,NULL);
     check_new_preview();
-    CHECK(preview_ticks==5 && details_repaired==4 && GetUpdateRect(day,NULL,FALSE));
+    CHECK(preview_ticks==35 && details_repaired==4 && GetUpdateRect(day,NULL,FALSE));
     CHECK(UpdateWindow(day) && !black_box(day));
-    for (int i=0;i<5;i++) check_new_preview();
+    for (int i=0;i<35;i++) check_new_preview();
     CHECK(!preview_timer && !preview_ticks && details_repaired==4 && !GetUpdateRect(root,NULL,FALSE));
     ShowWindow(day,SW_HIDE);
     CHECK(!meeting_preview(dialog));
@@ -369,6 +369,48 @@ int main(void)
     check_header(popup,0);
     CHECK(!GetUpdateRect(field,NULL,FALSE) && !GetUpdateRect(pagebody,NULL,FALSE));
     DestroyWindow(popup);
+    /* A meeting request in its own window has neither a mail list nor a Send button. */
+    HWND request=make(L"rctrl_renwnd32",NULL,-3000,400);
+    HWND request_outer=make(L"AfxWndW",request,0,400);
+    HWND request_inner=make(L"AfxWndW",request_outer,0,400);
+    HWND request_form=make(L"#32770",request_inner,0,400);
+    HWND request_calendar=make(L"AfxWndW",request_form,0,158);
+    HWND request_day=make(L"DayViewWnd",request_calendar,0,158);
+    HWND request_frame=make(L"AfxWndA",request_form,160,240);
+    HWND request_word=make(L"_WwB",request_frame,0,240);
+    HWND request_bar=make(L"NUIScrollbar",request_word,0,240);
+    HWND request_track=make(L"NetUIHWND",request_bar,0,240);
+    CHECK(MoveWindow(request_bar,380,0,17,240,FALSE) && MoveWindow(request_track,0,0,17,240,FALSE));
+    CHECK(SetLayeredWindowAttributes(request,0,0,LWA_ALPHA));
+    ShowWindow(request,SW_SHOWNOACTIVATE);
+    CHECK(!draft_dialog(request) && window_dialog(request,FALSE)==request_form);
+    CHECK(body_scrollbar(request_form)==request_track);
+    CHECK(RedrawWindow(request,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+    check_header(request,0);
+    CHECK(!GetUpdateRect(request_day,NULL,FALSE) && !GetUpdateRect(request_track,NULL,FALSE));
+    dc=GetDC(request_track);
+    RECT track={0,0,17,240};
+    CHECK(FillRect(dc,&track,GetStockObject(WHITE_BRUSH)));
+    ReleaseDC(request_track,dc);
+    unsigned before=details_repaired;
+    /* Outlook can answer a repaint with another black frame. Retry with growing pauses. */
+    for (int i=0;i<3;i++) {
+        dc=GetDC(request_day);
+        CHECK(FillRect(dc,&preview,GetStockObject(BLACK_BRUSH)));
+        ReleaseDC(request_day,dc);
+        CHECK(RedrawWindow(request,NULL,NULL,RDW_VALIDATE|RDW_ALLCHILDREN));
+        if (i) {
+            check_pane(request_day,MEETING);
+            CHECK(!GetUpdateRect(request_day,NULL,FALSE));
+            Sleep(100u<<i);
+            check_pane(request_day,MEETING);
+        } else check_header(request,0);
+        CHECK(GetUpdateRect(request_day,NULL,FALSE) && !GetUpdateRect(request,NULL,FALSE));
+        if (!i) CHECK(GetUpdateRect(request_track,NULL,FALSE));
+    }
+    CHECK(details_repaired==before+4);
+    DestroyWindow(request);
+    memset(limits,0,sizeof limits); /* The next control can get the same handle. */
     /* A wide reading pane can show a partial block beyond pixel 1600. */
     HWND wide=make(L"rctrl_renwnd32",NULL,-3000,158);
     CHECK(SetLayeredWindowAttributes(wide,0,0,LWA_ALPHA));
@@ -423,6 +465,6 @@ int main(void)
     DestroyWindow(lost);
     DeleteObject(dark);
     DestroyWindow(root);
-    puts("test: RDP window recovery, header, folder box, attachment bar, meeting previews including wide panes, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
+    puts("test: RDP window recovery, header, folder box, attachment bar, meeting previews including wide panes and separate windows, body scrollbar, scroll reversals, inline reply transitions, typing bursts, backspace, pop-out recovery, intermittent draft paints, reused drafts, visible views, overlapping restores, ribbon, scoped updates, selection, editor stalls and retry limit passed");
     return 0;
 }

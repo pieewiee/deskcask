@@ -161,6 +161,33 @@ static HWND meeting_preview(HWND dialog)
     return NULL;
 }
 
+/* The message body's own vertical scrollbar, 17 pixels wide. */
+static HWND body_scrollbar(HWND dialog)
+{
+    HWND word=visible_child(visible_child(dialog,L"AfxWndA"),L"_WwB");
+    HWND bar=NULL;
+    RECT r;
+    if (!word) return NULL;
+    while ((bar=FindWindowExW(word,bar,L"NUIScrollbar",NULL))) {
+        HWND ui=visible_child(bar,L"NetUIHWND");
+        if (ui && GetClientRect(ui,&r) && r.right>=8 && r.bottom>=80 && r.bottom>r.right) return ui;
+    }
+    return NULL;
+}
+
+static BOOL white_bar(HWND ui)
+{
+    RECT r;
+    if (!GetClientRect(ui,&r)) return FALSE;
+    HDC dc=GetDC(ui);
+    if (!dc) return FALSE;
+    BOOL white=TRUE;
+    for (int y=1;y<=9 && white;y++)
+        white=GetPixel(dc,r.right/2,r.bottom*y/10)==RGB(255,255,255);
+    ReleaseDC(ui,dc);
+    return white;
+}
+
 static HWND attachment_bar(HWND dialog)
 {
     if (!dialog) return NULL;
@@ -185,18 +212,24 @@ static BOOL composing(HWND dialog)
            !lstrcmpiW(name,L"Button");
 }
 
-/* A pop-out has no OutlookGrid. Its address field usually has focus
- * during startup, so a focused Word editor cannot identify it yet. */
-static HWND draft_dialog(HWND root)
+/* A separate message window has no OutlookGrid. In a draft the address field
+ * usually has focus during startup, so a focused Word editor cannot identify
+ * it yet. */
+static HWND window_dialog(HWND root, BOOL draft)
 {
     HWND frame=NULL;
     while ((frame=FindWindowExW(root,frame,L"AfxWndW",NULL))) {
         if (!IsWindowVisible(frame)) continue;
         HWND view=visible_child(frame,L"AfxWndW");
         HWND dialog=visible_child(view,L"#32770");
-        if (composing(dialog)) return dialog;
+        if (dialog && composing(dialog)==draft) return dialog;
     }
     return NULL;
+}
+
+static HWND draft_dialog(HWND root)
+{
+    return window_dialog(root,TRUE);
 }
 
 /* Probe only the Send button. If it is black, repaint the header controls
@@ -358,7 +391,7 @@ static BOOL refresh_hover(HWND ui)
     return TRUE;
 }
 
-enum { HEADER, RAIL, FOLDERS, ATTACHMENT, MEETING, DRAFT, RIBBON, MAIN_RIBBON };
+enum { HEADER, RAIL, FOLDERS, ATTACHMENT, MEETING, DRAFT, RIBBON, MAIN_RIBBON, SCROLLBAR };
 struct limit { HWND ui; unsigned attempts; ULONGLONG resume; };
 static struct limit limits[32];
 
@@ -374,7 +407,7 @@ static void check_pane(HWND ui, int kind)
     if (limit->ui!=ui) *limit=(struct limit){.ui=ui};
     ULONGLONG now=GetTickCount64();
     if (now<limit->resume) return;
-    BOOL black;
+    BOOL black; /* or white, for a scrollbar */
     if (kind==HEADER) {
         RECT r;
         if (!GetClientRect(ui,&r)) return;
@@ -385,6 +418,10 @@ static void check_pane(HWND ui, int kind)
         checked++;
     } else if (kind==DRAFT) {
         black=black_control(ui,32);
+        details_checked++;
+    } else if (kind==SCROLLBAR) {
+        /* The dark theme can leave it white until the first repaint. */
+        black=white_bar(ui);
         details_checked++;
     } else if (kind==MEETING) {
         /* Calendar grid lines are black too. Require a solid rectangle. */
@@ -416,13 +453,16 @@ static void check_pane(HWND ui, int kind)
         if (RedrawWindow(ui,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_NOCHILDREN)) details_repaired++;
     } else if (kind==RIBBON) {
         if (RedrawWindow(GetAncestor(ui,GA_ROOT),NULL,NULL,flags|RDW_ERASE)) details_repaired++;
-    } else if (kind==MAIN_RIBBON) {
+    } else if (kind==MAIN_RIBBON || kind==SCROLLBAR) {
         if (RedrawWindow(ui,NULL,NULL,flags)) details_repaired++;
     } else if ((limit->attempts && refresh_hover(ui)) || RedrawWindow(ui,NULL,NULL,flags)) {
         if (kind==HEADER) repaired++;
         else side_repaired++;
     }
-    if (++limit->attempts>=2) {
+    if (kind==MEETING && ++limit->attempts<5) {
+        /* Outlook can present another black frame while the calendar loads. */
+        limit->resume=now+(80u<<limit->attempts);
+    } else if (kind==MEETING || ++limit->attempts>=2) {
         limit->resume=now+15000;
         limit->attempts=0;
     }
@@ -636,7 +676,10 @@ static BOOL CALLBACK check_header(HWND root, LPARAM scheduled)
         if (draft && defer_draft_paint(root,draft,GetTickCount64())) return TRUE;
         BOOL editing=draft || check_editor(root);
         check_pane(ribbon(root), editing ? MAIN_RIBBON : RIBBON);
+        HWND dialog=draft ? draft : window_dialog(root,FALSE);
+        check_pane(body_scrollbar(dialog),SCROLLBAR);
         if (draft) check_pane(GetDlgItem(draft,4256),DRAFT);
+        else check_pane(meeting_preview(dialog),MEETING);
         return TRUE;
     }
     if (!scheduled) recover_position(root,FALSE,GetTickCount64());
@@ -646,6 +689,7 @@ static BOOL CALLBACK check_header(HWND root, LPARAM scheduled)
     track_reader(root,dialog);
     check_pane(attachment_bar(dialog),ATTACHMENT);
     check_pane(meeting_preview(dialog),MEETING);
+    check_pane(body_scrollbar(dialog),SCROLLBAR);
     check_pane(list_header(root),HEADER);
     HWND host=NULL;
     while ((host=FindWindowExW(root,host,L"NetUINativeHWNDHost",NULL))) {
@@ -708,9 +752,9 @@ static void check_new_preview(void)
         preview_timer=0;
     }
     HWND root=GetAncestor(new_preview,GA_ROOT);
-    if (!root || !outlook(root) || IsIconic(root) ||
-        !FindWindowExW(root,NULL,L"OutlookGrid",NULL)) return;
-    HWND day=meeting_preview(message_dialog(root));
+    if (!root || !outlook(root) || IsIconic(root)) return;
+    BOOL list=FindWindowExW(root,NULL,L"OutlookGrid",NULL)!=NULL;
+    HWND day=meeting_preview(list ? message_dialog(root) : window_dialog(root,FALSE));
     if (day==new_preview) check_pane(day,MEETING);
 }
 
@@ -724,8 +768,11 @@ static void CALLBACK on_event(HWINEVENTHOOK hook, DWORD event, HWND h, LONG obje
         WCHAR name[32];
         if (GetClassNameW(h,name,32) && !lstrcmpW(name,L"DayViewWnd")) {
             new_preview=h;
+            /* Outlook reuses the control for the next message. */
+            for (unsigned i=0;i<sizeof limits/sizeof *limits;i++)
+                if (limits[i].ui==h) limits[i]=(struct limit){0};
             if (!preview_timer) preview_timer=SetTimer(NULL,0,40,NULL);
-            preview_ticks=preview_timer ? 10 : 0;
+            preview_ticks=preview_timer ? 40 : 0;
             return;
         }
     }

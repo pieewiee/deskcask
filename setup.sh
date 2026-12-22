@@ -10,6 +10,7 @@
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
 #   ./setup.sh powerpoint-video  Rebuild the Wine libraries for embedded video
+#   ./setup.sh display   Rebuild win32u and the X11 driver for Outlook's window drawing
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
@@ -296,7 +297,7 @@ powerpoint_video() {
   build_wine_dll mf session.c mf-powerpoint-video evr.c mf-renderer-deadlock
   build_wine_dll mfmp4srcsnk mfsrcsnk/media_source.c mf-source-resume
   build_wine_dll evr presenter.c evr-powerpoint-video
-  build_win32u
+  build_display
   # The launcher keeps slide shows accelerated only with all these fixes in place.
   touch "$R/runner/$GE/.ms365-ppt-accelerated"
 }
@@ -311,21 +312,24 @@ wine_build_dir() {
   echo "${tree%/proton-ge-custom/wine}"
 }
 
-# Rebuild win32u alone so an existing installation gets the keyed mutex fix.
-build_win32u() (
+# Rebuild win32u and the X11 driver together. Both decide where a window's contents go.
+build_display() (
   set -e
-  local B so=$R/runner/$GE/files/lib/wine/x86_64-unix/win32u.so img tmp
+  local B lib=$R/runner/$GE/files/lib/wine/x86_64-unix img tmp='' f
   B=$(wine_build_dir)
-  [[ -f $so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
-  apply_wine_patch "$R/patches/win32u-keyed-mutex-timeout.patch"
+  for f in win32u winex11; do [[ -f $lib/$f.so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }; done
+  for f in win32u-keyed-mutex-timeout win32u-offscreen-present-wait wine-maximized-region; do apply_wine_patch "$R/patches/$f.patch"; done
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
-    "$img" bash -euc "make -o Makefile -j4 dlls/win32u/win32u.so > build-win32u.log 2>&1 || { tail -25 build-win32u.log; exit 1; }
-      strip -o $B/win32u.so dlls/win32u/win32u.so"
+    "$img" bash -euc "make -o Makefile -j4 dlls/win32u/win32u.so dlls/winex11.drv/winex11.so > build-display.log 2>&1 || { tail -25 build-display.log; exit 1; }
+      strip -o $B/win32u.so dlls/win32u/win32u.so; strip -o $B/winex11.so dlls/winex11.drv/winex11.so"
   # Rename into place. A running Office keeps its mapped copy.
-  tmp=$(mktemp "$so.XXXXXX"); trap 'rm -f -- "$tmp"' EXIT
-  install -m755 "$B/win32u.so" "$tmp"; mv -f "$tmp" "$so"
-  sha256sum "$so" "$so.orig"
+  trap '[[ -z $tmp ]] || rm -f -- "$tmp"' EXIT
+  for f in win32u winex11; do
+    tmp=$(mktemp "$lib/$f.so.XXXXXX")
+    install -m755 "$B/$f.so" "$tmp"; mv -f "$tmp" "$lib/$f.so"
+    sha256sum "$lib/$f.so" "$lib/$f.so.orig"
+  done
 )
 
 # Rebuild one module in isolation from pairs of source file and patch name.
@@ -460,4 +464,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,22p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,23p "$0";; esac
