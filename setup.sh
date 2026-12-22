@@ -206,8 +206,8 @@ pdf() (
 chat() (
   local system32="$R/data/prefix/pfx/drive_c/windows/system32"
   [[ -d "$system32" ]] || { echo "Install Office first" >&2; exit 1; }
-  [[ $(xdg-mime query default x-scheme-handler/msteams) == teams-app.desktop ]] ||
-    { echo "Install Teams Companion and register msteams links first" >&2; exit 1; }
+  [[ $(xdg-mime query default x-scheme-handler/msteams) == *.desktop ]] ||
+    { echo "Install a Linux Teams app that opens msteams links first" >&2; exit 1; }
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
   local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall)
   local libs=(-lshell32 -ladvapi32 -luser32 -lgdi32 -loleacc -loleaut32 -lole32 -luuid)

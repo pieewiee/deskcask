@@ -107,6 +107,8 @@ Once the apps work, run `./setup.sh desktop`. It writes menu entries, icons and 
 
 Run `./ms365 kill`, then delete the checkout. This also deletes the local mail cache, all Office settings and the backups in `backups/`. If you ran `./setup.sh desktop`, also delete `ms365-*.desktop` in `~/.local/share/applications`, the `ms365-*.png` icons in `~/.local/share/icons/hicolor/256x256/apps`, `~/.local/share/mime/packages/ms365-mime.xml` and `~/.local/bin/ms365`. The Steam Runtime in `~/.local/share/umu` is shared with other programs that use umu.
 
+The build images stay in Podman and take more than 7 GB. List them with `podman images`. Remove `registry.gitlab.steamos.cloud/proton/steamrt4/sdk/x86_64` and `registry.fedoraproject.org/fedora:45` with `podman rmi` if nothing else uses them.
+
 ## Licensing and activation
 
 Office licenses itself from the account you sign in with. The launcher selects this account-based mode (`LicensingNext`) in the registry of the prefix, because the older mode depends on the Windows Software Protection Platform, which Wine does not implement. Microsoft's servers decide whether the account has a subscription. What Office does here without a subscription has not been tested.
@@ -263,9 +265,9 @@ The WinHTTP patch guards reads after a connection has been released and avoids r
 
 ### Outlook contacts and Teams Companion
 
-With Teams Companion installed as the Linux handler for `msteams:`, run `./setup.sh chat`. This builds and tests a link handler and installs it only in the Office prefix. Existing protocol associations are preserved. Restart Outlook after saving your work if it has cached the old associations.
+With a Linux Teams app registered for `msteams:` links, such as Teams Companion, run `./setup.sh chat`. This builds and tests a link handler and installs it only in the Office prefix. Existing protocol associations are preserved. Restart Outlook after saving your work if it has cached the old associations.
 
-The handler translates single-recipient `ms-sfb://chat?id=`, `sip:` and `im:` links into a [Teams chat link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams). It passes the selected address to Teams Companion via Wine's browser bridge. It rejects message parameters and recipient lists. Opening the link does not send a message. Explicit `ms-sfb://call?id=` links open a Teams call using the selected address. No system telephone handler is changed. The `msteams:` protocol itself is forwarded to the Linux handler, including meeting links. This works when Outlook emits a link. Some native Office controls require a separate [Windows IM provider](https://learn.microsoft.com/en-us/office/client-developer/shared/integrating-im-applications-with-office).
+The handler translates single-recipient `ms-sfb://chat?id=`, `sip:` and `im:` links into a [Teams chat link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams). It passes the selected address to the Teams app via Wine's browser bridge. It rejects message parameters and recipient lists. Opening the link does not send a message. Explicit `ms-sfb://call?id=` links open a Teams call using the selected address. No system telephone handler is changed. The `msteams:` protocol itself is forwarded to the Linux handler, including meeting links. This works when Outlook emits a link. Some native Office controls require a separate [Windows IM provider](https://learn.microsoft.com/en-us/office/client-developer/shared/integrating-im-applications-with-office).
 
 The same setup enables a small helper for Outlook's compact NetUI contact card. A purple **T** replaces a disabled German or English chat control. The phone button opens a Teams audio call for the same recipient. It uses a disabled call slot or available space after the last action. If the helper cannot identify the controls it places **Teams Chat** and **Teams Call** beside the card. Enabled Outlook controls remain available. Only a click reads the visible detail fields to find a single address. Missing or ambiguous addresses cancel the action. The helper does not save the fields, read mail or use the clipboard. It exits with Outlook. Disable it for one launch with `MS365_OUTLOOK_CHAT=0 ./ms365 run outlook`.
 
@@ -366,9 +368,11 @@ Rollback requires matching version pins, saves the current profile, then swaps d
 cd testing
 ./setup.sh all
 ./setup.sh wayland
-./ms365 install
+MS365_LANG=en-us MS365_PRODUCT=O365HomePremRetail ./ms365 install
 ./ms365 doctor
 ```
+
+Use the same two values as in your main installation. The testing checkout does not take them over.
 
 Testing starts from the last clean commit with its own runner and prefix. It has no production profile or local extensions. Desktop integration is disabled. To evaluate another Office build, append `--office-version 16.0.20625.20206` to the init command with the desired build number. Existing testing directories are preserved.
 
@@ -387,7 +391,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for tests and patches and [SECURITY.md](S
 
 ## License
 
-The project's own code is free software under the GNU Lesser General Public License, version 2.1 or (at your option) any later version, like Wine. See [LICENSE](LICENSE). It comes without any warranty.
+Copyright (C) 2026 pieewiee and contributors. The project's own code is free software under the GNU Lesser General Public License, version 2.1 or (at your option) any later version, like Wine. See [LICENSE](LICENSE). It comes without any warranty.
 
 In this repository:
 
@@ -395,7 +399,7 @@ In this repository:
 | --- | --- |
 | Scripts, tools, tests, documentation and other files not listed below | LGPL-2.1-or-later |
 | `patches/*.patch` and `patches/*.diff` for Wine | LGPL-2.1-or-later, derived from [Wine](https://www.winehq.org/) and the GE-Proton changes to it |
-| `patches/windows.web/` | LGPL-2.1-or-later, Wine source with its original copyright notices |
+| `patches/windows.web/` | LGPL-2.1-or-later, Wine source with its original copyright notices. `json_array.c` is modified, see `patches/windows.web-jsonarray-ivector.diff`. |
 | `patches/shim-passive-instance.diff` | LGPL-2.1-or-later, derived from [office365_flake](https://github.com/Tombert/office365_flake), Copyright (C) 2026 Thomas Gebert |
 
 Downloaded by `setup.sh` or the installer, not part of this repository:

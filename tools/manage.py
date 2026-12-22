@@ -132,6 +132,10 @@ def maintain(args):
             raise ValueError("Office or another maintenance task is running") from None
         check_prefix(prefix)
         check_idle(prefix)
+        # Office leaves this file without any permissions after a crash. The copy could not read it.
+        locker = prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
+        if locker.is_file() and not locker.is_symlink() and not os.access(locker, os.R_OK):
+            locker.chmod(0o770)
         base.mkdir(mode=0o700, exist_ok=True)
         if args.cmd == "rollback":
             if not ID.fullmatch(args.id):

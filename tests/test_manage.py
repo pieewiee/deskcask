@@ -364,6 +364,20 @@ class Maintenance(unittest.TestCase):
         self.assertEqual((self.root / "called").read_text().strip(), "install fixup")
         self.assertEqual(len(self.cli("backups").splitlines()), 1)
 
+    def test_backup_after_crash(self):
+        locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
+        locker.parent.mkdir(parents=True)
+        locker.touch()
+        locker.chmod(0)
+        self.cli("backup")
+        key = self.cli("backups")
+        locker.chmod(0)
+        self.cli("rollback", key, "--yes")
+        locker.chmod(0)
+        self.cli("repair")
+        self.assertEqual((self.root / "called").read_text().strip(), "install fixup")
+        self.assertEqual(len(self.cli("backups").splitlines()), 3)
+
     def test_local_files_ignored(self):
         def git(*args):
             return subprocess.check_output(["git", *args], cwd=self.root, text=True)

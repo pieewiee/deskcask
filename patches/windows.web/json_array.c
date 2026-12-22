@@ -1,6 +1,8 @@
 /* WinRT Windows.Data.Json.JsonArray Implementation
  *
  * Copyright (C) 2026 Olivia Ryan
+ * Modified for Deskcask in December 2026: added IJsonValue, IVector<IJsonValue>
+ * and IIterable<IJsonValue> to JsonArray.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Lesser General Public
