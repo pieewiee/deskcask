@@ -247,8 +247,7 @@ static void check_entry(void)
     boxes=0;
     look_for_entry(NULL,0,7,0);
     CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,L"still appears"));
-    /* Teams Companion refused, first during a call, then for another reason. */
-    for (int failed=0;failed<2;failed++) {
+    /* Teams Companion could not create the meeting. */
     m.known[0]=SysAllocString(L"id"); /* the job above freed it */
     job.item=&draft.disp; job.window=&shows.disp; job.app=&app.disp; job.meeting=m; job.timer=7; job.until=GetTickCount64()+60000;
     job.meeting.subject=SysAllocString(L"Plan");
@@ -259,13 +258,10 @@ static void check_entry(void)
     job.pickup=GetTickCount64()+60000;
     look_for_entry(NULL,0,7,0);
     CHECK(job.item && !boxes);
-    FILE *no=_wfopen(answer,L"wb");
-    if (failed) fputs("failed",no);
-    fclose(no);
+    fclose(_wfopen(answer,L"wb"));
     look_for_entry(NULL,0,7,0);
-    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,failed ? L"signed in" : L"during a Teams call"));
+    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,L"signed in"));
     CHECK(GetFileAttributesW(answer)==INVALID_FILE_ATTRIBUTES);
-    }
     objects=0;
 }
 

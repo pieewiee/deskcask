@@ -294,7 +294,7 @@ Teams creates the meeting. The add-in opens a [new meeting link](https://learn.m
 - Teams Companion saves the entry in the background and opens no window. If that fails, Outlook says so. In other Teams apps, the form opens and you click **Save** there. Don't add attendees in that form.
 - After you install or update this feature in Teams Companion, quit and reopen Teams Companion once. Until then the button only asks for that restart.
 - The add-in accepts only an entry with the same subject and time, no attendees and a Teams join link that was not in Outlook at the click. It waits up to three minutes, or ten if you save the form yourself. If no link arrives, it says so.
-- During a call or screen share, Teams Companion doesn't create meetings, because loading Teams again can disturb the microphone. Outlook then says so.
+- This also works during a Teams call. Teams Companion uses a separate hidden session that can't reach the microphone, camera or screen.
 - For a background save, the add-in puts a one-time file with the exact link into `~/.local/state/teams-companion/meetings`, a private folder that Teams Companion creates. Without that file, a link can't save anything, so a web page or message can't create meetings this way.
 - Teams doesn't learn about later changes in Outlook. The link still works after you move or cancel the appointment, but Teams keeps the old time. All dates of a series share one link.
 - Teams doesn't know the attendees you invite in Outlook. If your lobby setting admits only invited people, they may wait in the lobby. You can change this under **Meeting options** in the invitation.

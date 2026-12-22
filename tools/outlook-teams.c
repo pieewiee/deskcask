@@ -616,16 +616,12 @@ static BOOL window_open(void)
     return same;
 }
 
-/* Teams Companion leaves <request>.no if nothing will come. The file is empty
- * during a call and holds a word after any other failure. */
-enum refusal { NOT_REFUSED, IN_CALL, FAILED_THERE };
-static enum refusal take_refusal(const WCHAR *request)
+/* Teams Companion leaves <request>.no if nothing will come. */
+static BOOL take_refusal(const WCHAR *request)
 {
     WCHAR path[MAX_PATH*2+3];
-    WIN32_FILE_ATTRIBUTE_DATA data;
     swprintf(path,ARRAYSIZE(path),L"%ls.no",request);
-    if (!GetFileAttributesExW(path,GetFileExInfoStandard,&data) || !DeleteFileW(path)) return NOT_REFUSED;
-    return data.nFileSizeLow ? FAILED_THERE : IN_CALL;
+    return DeleteFileW(path);
 }
 
 static void CALLBACK look_for_entry(HWND h, UINT msg, UINT_PTR timer, DWORD time)
@@ -633,8 +629,7 @@ static void CALLBACK look_for_entry(HWND h, UINT msg, UINT_PTR timer, DWORD time
     if (busy || !job.item || timer!=job.timer) return;
     HWND form=form_window(job.window);
     if (form && !IsWindowEnabled(GetAncestor(form,GA_ROOT))) return; /* A dialog is open. Try again later. */
-    enum refusal refusal=*job.request ? take_refusal(job.request) : NOT_REFUSED;
-    if (refusal==FAILED_THERE) {
+    if (*job.request && take_refusal(job.request)) {
         finish(L"Teams konnte den Link nicht erstellen. Öffnen Sie Teams und prüfen Sie, ob Sie angemeldet sind. Klicken Sie danach noch einmal auf den Knopf.",
             L"Teams could not create the link. Open Teams and check that you are signed in. Then click the button again.");
         return;
@@ -643,11 +638,6 @@ static void CALLBACK look_for_entry(HWND h, UINT msg, UINT_PTR timer, DWORD time
     if (*job.request && GetTickCount64()>job.pickup && DeleteFileW(job.request)) {
         finish(L"Teams hat nicht reagiert. Beenden Sie Teams über das Symbol in der Leiste, öffnen Sie es wieder und klicken Sie noch einmal auf den Knopf.",
             L"Teams did not respond. Quit Teams from its tray icon, open it again and click the button once more.");
-        return;
-    }
-    if (refusal==IN_CALL) {
-        finish(L"Während eines Teams-Gesprächs kann kein Teams-Link erstellt werden. Klicken Sie nach dem Gespräch noch einmal auf den Knopf.",
-            L"Can't create a Teams link during a Teams call. Click the button again after the call.");
         return;
     }
     busy=TRUE;
