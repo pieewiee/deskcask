@@ -295,6 +295,7 @@ The setup makes these changes in the Office prefix:
 
 Good to know:
 
+- The add-in writes the formatted invitation through Word's object model. Outlook only offers that with its VBA component, which `wine-fixes.reg` registers. Without it, the invitation is plain text.
 - Private Microsoft accounts can't create meetings with this add-in.
 - The Windows Teams app also passes on your organization's settings for the add-in. They are not read here, so the add-in uses its defaults.
 - Run `./setup.sh teams` again after you change the account or update the runner. To get a newer add-in, delete `dl/teams-addin.msi` first.

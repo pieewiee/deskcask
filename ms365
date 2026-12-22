@@ -237,8 +237,8 @@ elif [[ ${1:-} == run ]] && prefix_running; then
 fi
 
 # Import local COM classes when available. Keep a distinct marker for base fixes alone.
-CLASSES_REV=5
-[[ -f "$R/office-classes.reg" ]] || CLASSES_REV=5-base
+CLASSES_REV=6
+[[ -f "$R/office-classes.reg" ]] || CLASSES_REV=6-base
 if [ "${1:-}" = run ] && [ -f "$MS365_HOME/prefix/pfx/system.reg" ] && [ "$(cat "$MS365_HOME/prefix/.ms365-classes" 2>/dev/null)" != "$CLASSES_REV" ]; then
   { [[ ! -f "$R/office-classes.reg" ]] || "$R/ms365" exec regedit /S "$R/office-classes.reg" >/dev/null 2>&1; } && "$R/ms365" exec regedit /S "$R/wine-fixes.reg" >/dev/null 2>&1 &&
     echo "$CLASSES_REV" > "$MS365_HOME/prefix/.ms365-classes"

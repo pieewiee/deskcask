@@ -33,7 +33,7 @@ class Maintenance(unittest.TestCase):
         return result.stdout.strip()
 
     def test_installed_suite_follows_prefix(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text('echo "${MS365_PRODUCT:-default}"\n')
 
         def product(*args, **env):
@@ -51,7 +51,7 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(product("status"), "O365ProPlusRetail")
 
     def test_desktop_file_arguments(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text('printf "%s\\n" "$@" > "$R/called"\n')
         calls = self.root / "called"
         for app, ext, switches in (
@@ -101,7 +101,7 @@ class Maintenance(unittest.TestCase):
         self.assertTrue(model.samefile(source))
 
     def test_outlook_reuse_and_start_race(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text(
             'echo "${PROTON_VERB:-default} $*" >> "$R/launches"\n'
             'if [[ -v HOLD_START ]]; then read -r _; fi\n')
@@ -152,7 +152,7 @@ class Maintenance(unittest.TestCase):
                     app.terminate()
 
     def test_slow_outlook_start_and_session_end(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$*" >> "$R/launches"\nread -r _\n')
         (self.root / "tools/outlook-redraw.exe").touch()
         ticks, log = self.root / "ticks", self.root / "launches"
@@ -208,7 +208,7 @@ class Maintenance(unittest.TestCase):
                 app.terminate()
 
     def test_powerpoint_video_scope(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text('echo "${MS365_PPT_VIDEO:-unset}"\n')
 
         def launch(*args, **options):
@@ -230,7 +230,7 @@ class Maintenance(unittest.TestCase):
         return str(self.root / "sys")
 
     def test_powerpoint_slideshow_default(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         ge = subprocess.check_output(["bash", "-c", 'source versions.env; echo "$GE"'],
                                      cwd=self.root, text=True).strip()
         backup = self.root / "runner" / ge / "files/lib/wine/x86_64-windows/evr.dll.orig"
@@ -284,7 +284,7 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(marker.read_text(), "accelerated\n")
 
     def test_powerpoint_sensor_search_path(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$WINEPATH"\n')
         dll = self.root / "shims/powerpoint/mfsensorgroup.dll"
         deck = self.root / "Slide show.ppsx"
@@ -308,7 +308,7 @@ class Maintenance(unittest.TestCase):
 
     def test_onenote_graphics_scope(self):
         # A fake upstream records the launcher environment without starting Wine.
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text(
             'echo "$MS365_WAYLAND ${WINEDLLOVERRIDES:-default}"\n')
         pgrep = self.root / "tools/pgrep"
@@ -337,7 +337,7 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(launch(WINEDLLOVERRIDES="custom=n"), "1 custom=n;d2d1=b")
 
     def test_onenote_text_install(self):
-        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.prefix / ".ms365-classes").write_text("6-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$@" >> "$R/calls"\n')
         pgrep = self.root / "tools/pgrep"
         pgrep.write_text("#!/bin/sh\nexit 1\n")

@@ -20,3 +20,21 @@ Windows Registry Editor Version 5.00
 ; Skip SDL controller detection in this prefix. Keep other WineBus drivers active.
 [HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\WineBus]
 "Enable SDL"=dword:00000000
+
+; Register the VBA component of Outlook. Setup leaves these entries out. Without them Outlook can't
+; hand the text of an open message or appointment to add-ins (Inspector.WordEditor fails).
+; The security settings for macros stay as they are.
+[HKEY_LOCAL_MACHINE\Software\Microsoft\Office\16.0\Outlook]
+"MacroProvider"="Microsoft.VbaAddinForOutlook.1"
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\Office\Outlook\Addins\Microsoft.VbaAddinForOutlook.1]
+"FriendlyName"="Microsoft VBA for Outlook Addin"
+"Description"="Microsoft VBA for Outlook Addin"
+"LoadBehavior"=dword:00000009
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Microsoft.VbaAddinForOutlook.1\CLSID]
+@="{799ED9EA-FB5E-11D1-B7D6-00C04FC2AAE2}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{799ED9EA-FB5E-11D1-B7D6-00C04FC2AAE2}\InprocServer32]
+@="C:\\Program Files\\Microsoft Office\\root\\Office16\\ADDINS\\OUTLVBA.DLL"
+"ThreadingModel"="Apartment"
