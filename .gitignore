@@ -14,6 +14,7 @@
 !/tests/
 /tests/*
 !/tests/test_manage.py
+!/tests/test_umu_run.py
 !/tests/outlook-redraw.c
 !/tests/outlook-automation.vbs
 !/tests/outlook-storage.c
@@ -50,6 +51,9 @@
 !/patches/shim-passive-instance.diff
 !/patches/vbscript-active-object.diff
 !/patches/ole32-directory-read.diff
+!/patches/oleacc-window-annotations.diff
+!/patches/winspool-late-printers.diff
+!/patches/shell32-default-app-query.diff
 !/patches/mf-powerpoint-video.diff
 !/patches/evr-powerpoint-video.diff
 !/patches/mf-renderer-deadlock.diff

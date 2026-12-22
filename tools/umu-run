@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reuse a recent runtime version check for repeated Office launches."""
+"""Make repeated Office launches cheaper: fewer version checks, no leftover launchers."""
 import os
 from pathlib import Path
 import runpy
@@ -46,7 +46,46 @@ def checked_update(local, runtime_ver, version, pools):
             pass
 
 
+# Proton starts a program given by its Linux path through a helper that stays until every
+# program in the prefix has ended. Each opened file would then leave its launcher behind
+# for as long as Outlook runs. With a Windows path, Proton waits for that program alone.
+def windows_path(program, prefix):
+    try:
+        relative = Path(program).relative_to(Path(prefix) / "pfx/drive_c")
+    except ValueError:
+        return program
+    if ".." in relative.parts or not Path(program).is_file():
+        return program
+    return "C:\\" + "\\".join(relative.parts)
+
+
+# The first program keeps that helper, and with it the prefix, alive for all the others.
+def prefix_is_held(prefix, proc=Path("/proc")):
+    folders = tuple(os.fsencode(f"{path}/pfx/drive_c/") for path in {str(prefix), os.path.realpath(prefix)})
+    for entry in proc.glob("[0-9]*"):
+        try:
+            command = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if (command[0].lower() == b"c:\\windows\\system32\\umu.exe" and len(command) > 1
+                and command[1].startswith(folders)):
+            return True
+    return False
+
+
+def use_windows_path(argv, environ):
+    if environ.get("PROTON_VERB") != "run" or len(argv) < 2 or not environ.get("WINEPREFIX"):
+        return
+    if not prefix_is_held(environ["WINEPREFIX"]):
+        return
+    program = windows_path(argv[1], environ["WINEPREFIX"])
+    if program != argv[1]:
+        environ.setdefault("STEAM_COMPAT_INSTALL_PATH", str(Path(argv[1]).parent))
+        argv[1] = program
+
+
 if __name__ == "__main__":
+    use_windows_path(sys.argv, os.environ)
     if (__version__ == "1.4.4" and os.environ.get("MS365_HOME")
             and os.environ.get("UMU_RUNTIME_UPDATE", "1") == "1"
             and os.environ.get("MS365_CHECK_NOW") != "1"):
