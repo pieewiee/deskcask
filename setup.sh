@@ -301,11 +301,22 @@ powerpoint_video() {
   touch "$R/runner/$GE/.ms365-ppt-accelerated"
 }
 
+# Print the build directory with the same spelling as in the generated Makefile.
+# Several paths can lead to one checkout, such as /var/home and /home on Fedora.
+wine_build_dir() {
+  local B=$R/shims/build/wayland/work tree
+  [[ -f $B/obj-wine64/Makefile ]] || { echo 'Run ./setup.sh wayland first' >&2; return 1; }
+  tree=$(sed -n 's/^srcdir = //p' "$B/obj-wine64/Makefile" | head -1)
+  [[ $tree -ef $B/proton-ge-custom/wine ]] || { echo "Unexpected Wine source directory" >&2; return 1; }
+  echo "${tree%/proton-ge-custom/wine}"
+}
+
 # Rebuild win32u alone so an existing installation gets the keyed mutex fix.
 build_win32u() (
   set -e
-  local B=$R/shims/build/wayland/work so=$R/runner/$GE/files/lib/wine/x86_64-unix/win32u.so img tmp
-  [[ -f $B/obj-wine64/Makefile && -f $so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
+  local B so=$R/runner/$GE/files/lib/wine/x86_64-unix/win32u.so img tmp
+  B=$(wine_build_dir)
+  [[ -f $so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
   apply_wine_patch "$R/patches/win32u-keyed-mutex-timeout.patch"
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
@@ -330,12 +341,7 @@ build_wine_dll() (
   [[ -f $B/obj-wine64/Makefile && -f $dll ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }
   upstream
   grep -qxF "TAG=$GE" "$R/upstream/wayland-fix/build.sh" || exit 1
-  # Use the same spelling of the source path as the generated Makefile.
-  # On Fedora /var/home and /home can refer to the same checkout.
-  local tree
-  tree=$(sed -n 's/^srcdir = //p' "$B/obj-wine64/Makefile" | head -1)
-  [[ $tree -ef $B/proton-ge-custom/wine ]] || { echo "Unexpected Wine source directory" >&2; exit 1; }
-  B=${tree%/proton-ge-custom/wine}
+  B=$(wine_build_dir)
   tmp=$(mktemp -d "$B/$module.XXXXXX")
   trap 'rm -rf -- "$tmp"' EXIT
   mkdir "$tmp/obj"
