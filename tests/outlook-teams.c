@@ -7,6 +7,10 @@ static int boxes;
 static const WCHAR *said;
 static int WINAPI box(HWND h, const WCHAR *text, const WCHAR *title, UINT type) { boxes++; said=text; return IDYES; }
 #define MessageBoxW box
+static WCHAR opened[9000]; /* The link for Teams. */
+static HINSTANCE WINAPI run(HWND h, const WCHAR *verb, const WCHAR *exe, const WCHAR *args, const WCHAR *dir, int show) { wcscpy(opened,args); return (HINSTANCE)33; }
+#undef ShellExecuteW
+#define ShellExecuteW run
 #include "../tools/outlook-teams.c"
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "test: failed line %d: %s\n", __LINE__, #expr); exit(1); } } while (0)
 
@@ -79,6 +83,48 @@ static void check_line(const WCHAR *in, const WCHAR *out)
     if (wcscmp(typed,out)) { fprintf(stderr,"test: got %ls\n",typed); exit(1); }
 }
 
+static int count_files(const WCHAR *folder)
+{
+    WCHAR all[MAX_PATH*2];
+    WIN32_FIND_DATAW f;
+    int n=0;
+    swprintf(all,ARRAYSIZE(all),L"%ls*",folder);
+    HANDLE h=FindFirstFileW(all,&f);
+    if (h==INVALID_HANDLE_VALUE) return 0;
+    do n+=!(f.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY); while (FindNextFileW(h,&f));
+    FindClose(h);
+    return n;
+}
+
+/* A click with a real folder. Teams must open only with a request that Teams
+ * Companion can read, because any other link shows its form. */
+static void check_requests(const WCHAR *folder)
+{
+    struct fake draft=FAKE({L"Subject",text(L"Plan")},{L"MeetingStatus",number(1)},{L"StartUTC",when(2027,1,5,8,30)},{L"EndUTC",when(2027,1,5,9,0)});
+    struct fake none=FAKE({L"Other",number(0)});
+    WCHAR ready[MAX_PATH*2];
+    swprintf(ready,ARRAYSIZE(ready),L"%lsready",folder);
+    for (int is_ready=0;is_ready<2;is_ready++) {
+        if (is_ready) fclose(_wfopen(ready,L"wb"));
+        job.item=&draft.disp; job.window=&none.disp; job.app=&none.disp;
+        opened[0]=boxes=0;
+        ask_teams();
+        CHECK(boxes==!is_ready && !*opened==!is_ready && !job.item==!is_ready && count_files(folder)==2*is_ready);
+        if (!is_ready) CHECK(wcsstr(said,L"restart"));
+    }
+    CHECK(wcsstr(opened,L"#ms365=") && !wcscmp(wcsrchr(job.request,'\\')+1,wcsstr(opened,L"#ms365=")+7));
+    /* Nobody took the request: withdraw it, so that it can't open a form later. */
+    KillTimer(NULL,job.timer);
+    job.timer=7;
+    look_for_entry(NULL,0,7,0);
+    CHECK(job.item && !boxes && count_files(folder)==2);
+    job.pickup=0;
+    look_for_entry(NULL,0,7,0);
+    CHECK(!job.item && boxes==1 && wcsstr(said,L"did not respond") && count_files(folder)==1);
+    CHECK(DeleteFileW(ready));
+    objects=0;
+}
+
 static void check_link(void)
 {
     static struct link l;
@@ -122,8 +168,29 @@ static void check_link(void)
     SetEnvironmentVariableW(L"WINEHOMEDIR",L"\\??\\Z:\\home\\me");
     CHECK(request_folder(folder,ARRAYSIZE(folder)) && !wcscmp(folder,L"\\\\?\\Z:\\home\\me\\.local\\state\\teams-companion\\meetings\\"));
     CHECK(!request_folder(folder,40));
+    CHECK(find_companion(folder,ARRAYSIZE(folder))==NO_COMPANION); /* another Teams app */
     SetEnvironmentVariableW(L"WINEHOMEDIR",NULL);
     CHECK(!request_folder(folder,ARRAYSIZE(folder)));
+    CHECK(find_companion(folder,ARRAYSIZE(folder))==NO_COMPANION);
+
+    /* Teams Companion counts as ready only after it has left its mark. */
+    WCHAR home[MAX_PATH], part[MAX_PATH*2];
+    CHECK(GetTempPathW(MAX_PATH,home) && wcscat(home,L"ms365-teams-home") && CreateDirectoryW(home,NULL));
+    static const WCHAR *parts[]={L"\\.local",L"\\.local\\state",L"\\.local\\state\\teams-companion",L"\\.local\\state\\teams-companion\\meetings"};
+    SetEnvironmentVariableW(L"WINEHOMEDIR",home);
+    for (UINT i=0;i<ARRAYSIZE(parts);i++) {
+        CHECK(find_companion(folder,ARRAYSIZE(folder))==NO_COMPANION);
+        swprintf(part,ARRAYSIZE(part),L"%ls%ls",home,parts[i]);
+        CHECK(CreateDirectoryW(part,NULL));
+    }
+    CHECK(find_companion(folder,ARRAYSIZE(folder))==NOT_READY);
+    check_requests(folder);
+    for (int i=ARRAYSIZE(parts)-1;i>=0;i--) {
+        swprintf(part,ARRAYSIZE(part),L"%ls%ls",home,parts[i]);
+        CHECK(RemoveDirectoryW(part));
+    }
+    CHECK(RemoveDirectoryW(home));
+    SetEnvironmentVariableW(L"WINEHOMEDIR",NULL);
 }
 
 static void check_entry(void)
@@ -171,18 +238,34 @@ static void check_entry(void)
     job.meeting.subject=SysAllocString(L"Plan");
     deleted=boxes=0;
     look_for_entry(NULL,0,7,0);
-    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,L"No link arrived"));
-    /* Teams Companion refused during a call. */
+    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,L"opened a form"));
+    /* Teams Companion took the request, but nothing came. It showed no form. */
+    m.known[0]=SysAllocString(L"id"); /* the job above freed it */
+    job.item=&draft.disp; job.window=&shows.disp; job.app=&app.disp; job.meeting=m; job.timer=7; job.until=1;
+    job.meeting.subject=SysAllocString(L"Plan");
+    wcscpy(job.request,L"C:\\no such folder\\request");
+    boxes=0;
+    look_for_entry(NULL,0,7,0);
+    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,L"still appears"));
+    /* Teams Companion refused, first during a call, then for another reason. */
+    for (int failed=0;failed<2;failed++) {
     m.known[0]=SysAllocString(L"id"); /* the job above freed it */
     job.item=&draft.disp; job.window=&shows.disp; job.app=&app.disp; job.meeting=m; job.timer=7; job.until=GetTickCount64()+60000;
     job.meeting.subject=SysAllocString(L"Plan");
     boxes=0;
-    CHECK(GetTempPathW(MAX_PATH,job.refusal) && wcscat(job.refusal,L"ms365-refusal.no"));
+    WCHAR answer[MAX_PATH*2];
+    CHECK(GetTempPathW(MAX_PATH,job.request) && wcscat(job.request,L"ms365-refusal"));
+    swprintf(answer,ARRAYSIZE(answer),L"%ls.no",job.request);
+    job.pickup=GetTickCount64()+60000;
     look_for_entry(NULL,0,7,0);
     CHECK(job.item && !boxes);
-    fclose(_wfopen(job.refusal,L"wb"));
+    FILE *no=_wfopen(answer,L"wb");
+    if (failed) fputs("failed",no);
+    fclose(no);
     look_for_entry(NULL,0,7,0);
-    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,L"during a Teams call"));
+    CHECK(!job.item && !deleted && boxes==1 && wcsstr(said,failed ? L"signed in" : L"during a Teams call"));
+    CHECK(GetFileAttributesW(answer)==INVALID_FILE_ATTRIBUTES);
+    }
     objects=0;
 }
 
@@ -262,7 +345,8 @@ int main(void)
     BSTR xml, mail=SysAllocString(L"Microsoft.Outlook.Mail.Compose"), appointment=SysAllocString(L"Microsoft.Outlook.Appointment");
     CHECK(!ribbon->vtbl->GetCustomUI(ribbon,mail,&xml) && !xml);
     CHECK(!ribbon->vtbl->GetCustomUI(ribbon,appointment,&xml) && wcsstr(xml,L"onAction=\"TeamsMeeting\"") && wcsstr(xml,L"</customUI>"));
-    for (int de=0;de<2;de++) CHECK(wcsstr(ribbon_xml(de),L"</customUI>"));
+    for (int de=0;de<2;de++) for (int form=0;form<2;form++)
+        CHECK(wcsstr(ribbon_xml(de,form),L"</customUI>") && !wcsstr(ribbon_xml(de,form),de ? L"Formular" : L"form")==!form);
     LPOLESTR name=(LPOLESTR)L"TeamsMeeting", other=(LPOLESTR)L"Other";
     DISPID id;
     CHECK(!ribbon->vtbl->GetIDsOfNames(ribbon,&IID_NULL,&name,1,0,&id) && id==DISPID_TEAMS);

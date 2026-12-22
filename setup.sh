@@ -231,8 +231,15 @@ teams() (
     rm -f -- "$system32/ms365teams.dll"
     exit
   fi
-  [[ $(xdg-mime query default x-scheme-handler/msteams) == *.desktop ]] ||
+  local handler
+  handler=$(xdg-mime query default x-scheme-handler/msteams)
+  [[ $handler == *.desktop ]] ||
     { echo "Install a Linux Teams app that opens msteams links first" >&2; exit 1; }
+  # This folder tells the button to wait until Teams Companion can save meetings
+  # in the background. Without the folder it lets the Teams app open its form.
+  if [[ $handler == teams-app.desktop ]]; then
+    install -d -m700 "$HOME/.local/state/teams-companion/meetings"
+  fi
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
   # The Windows headers declare the exported functions without dllexport.
   local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -Wno-dll-attribute-on-redeclaration)

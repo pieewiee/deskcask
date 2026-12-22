@@ -3,8 +3,9 @@
  * Microsoft's own add-in needs the Windows Teams client. This one lets the
  * Linux Teams app create the meeting:
  *  1. It opens a "new meeting" link with subject and time, without attendees.
- *  2. Teams saves the entry. Teams Companion does that by itself, in any other
- *     app the user clicks Save. Exchange syncs the entry to Outlook.
+ *  2. Teams saves the entry. Teams Companion does that in the background and
+ *     shows no window. In any other app the user clicks Save. Exchange syncs
+ *     the entry to Outlook.
  *  3. The add-in copies join link and invitation text from that entry into the
  *     open appointment and deletes the entry.
  * The user sends the invitation from Outlook. Nothing is sent from here. */
@@ -204,6 +205,25 @@ static BOOL request_folder(WCHAR *path, UINT size)
     return TRUE;
 }
 
+static BOOL exists(const WCHAR *folder, const WCHAR *name)
+{
+    WCHAR path[MAX_PATH*2];
+    if (wcslen(folder)+wcslen(name)>=ARRAYSIZE(path)) return FALSE;
+    wcscpy(path,folder);
+    wcscat(path,name);
+    if (!*name) path[wcslen(path)-1]=0;
+    return GetFileAttributesW(path)!=INVALID_FILE_ATTRIBUTES;
+}
+
+/* READY: this Teams Companion saves meetings in the background. NOT_READY: it
+ * still runs an older version, which would open the form instead. */
+enum companion { NO_COMPANION, NOT_READY, READY };
+static enum companion find_companion(WCHAR *folder, UINT size)
+{
+    if (!request_folder(folder,size) || !exists(folder,L"")) return NO_COMPANION;
+    return exists(folder,L"ready") ? READY : NOT_READY;
+}
+
 static void add_request(struct link *l, const WCHAR *folder)
 {
     WCHAR file[MAX_PATH*2], id[33];
@@ -217,7 +237,7 @@ static void add_request(struct link *l, const WCHAR *folder)
     wcscat(file,id);
     int len=WideCharToMultiByte(CP_UTF8,0,l->text,l->len,text,sizeof text,NULL,NULL);
     HANDLE h=CreateFileW(file,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
-    if (h==INVALID_HANDLE_VALUE) return; /* Another Teams app. The user saves the form there. */
+    if (h==INVALID_HANDLE_VALUE) return;
     BOOL ok=len>0 && WriteFile(h,text,len,&done,NULL) && done==(DWORD)len;
     CloseHandle(h);
     if (!ok) { DeleteFileW(file); return; }
@@ -549,10 +569,10 @@ static BOOL store_field(void)
 static struct {
     IDispatch *app, *window, *item, *ribbon;
     struct meeting meeting;
-    ULONGLONG until;
+    ULONGLONG until, pickup;
     UINT_PTR timer;
     BOOL de, closed, stored, cancelled;
-    WCHAR refusal[MAX_PATH*2]; /* Teams Companion creates this file if it can't help now. */
+    WCHAR request[MAX_PATH*2]; /* Teams Companion removes this file when it starts. */
 } job;
 static BOOL busy; /* Outlook can pump messages while look_for_entry calls it. */
 
@@ -596,12 +616,36 @@ static BOOL window_open(void)
     return same;
 }
 
+/* Teams Companion leaves <request>.no if nothing will come. The file is empty
+ * during a call and holds a word after any other failure. */
+enum refusal { NOT_REFUSED, IN_CALL, FAILED_THERE };
+static enum refusal take_refusal(const WCHAR *request)
+{
+    WCHAR path[MAX_PATH*2+3];
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    swprintf(path,ARRAYSIZE(path),L"%ls.no",request);
+    if (!GetFileAttributesExW(path,GetFileExInfoStandard,&data) || !DeleteFileW(path)) return NOT_REFUSED;
+    return data.nFileSizeLow ? FAILED_THERE : IN_CALL;
+}
+
 static void CALLBACK look_for_entry(HWND h, UINT msg, UINT_PTR timer, DWORD time)
 {
     if (busy || !job.item || timer!=job.timer) return;
     HWND form=form_window(job.window);
     if (form && !IsWindowEnabled(GetAncestor(form,GA_ROOT))) return; /* A dialog is open. Try again later. */
-    if (*job.refusal && DeleteFileW(job.refusal)) {
+    enum refusal refusal=*job.request ? take_refusal(job.request) : NOT_REFUSED;
+    if (refusal==FAILED_THERE) {
+        finish(L"Teams konnte den Link nicht erstellen. Öffnen Sie Teams und prüfen Sie, ob Sie angemeldet sind. Klicken Sie danach noch einmal auf den Knopf.",
+            L"Teams could not create the link. Open Teams and check that you are signed in. Then click the button again.");
+        return;
+    }
+    /* Withdrawn before Teams Companion would call it too old. */
+    if (*job.request && GetTickCount64()>job.pickup && DeleteFileW(job.request)) {
+        finish(L"Teams hat nicht reagiert. Beenden Sie Teams über das Symbol in der Leiste, öffnen Sie es wieder und klicken Sie noch einmal auf den Knopf.",
+            L"Teams did not respond. Quit Teams from its tray icon, open it again and click the button once more.");
+        return;
+    }
+    if (refusal==IN_CALL) {
         finish(L"Während eines Teams-Gesprächs kann kein Teams-Link erstellt werden. Klicken Sie nach dem Gespräch noch einmal auf den Knopf.",
             L"Can't create a Teams link during a Teams call. Click the button again after the call.");
         return;
@@ -629,6 +673,9 @@ static void CALLBACK look_for_entry(HWND h, UINT msg, UINT_PTR timer, DWORD time
         L"The appointment window was closed or shows another appointment before the Teams link arrived. No link was added.");
     else if (found) finish(L"Der Teams-Link konnte nicht eingefügt werden. Er steht in dem neuen Kalendereintrag mit demselben Betreff.",
         L"Could not insert the Teams link. You can find it in the new calendar entry with the same subject.");
+    else if (!again && GetTickCount64()>job.until && *job.request)
+        finish(L"Von Teams kam kein Link. Falls noch ein Kalendereintrag mit demselben Betreff erscheint, nehmen Sie den Link daraus. Prüfen Sie sonst, ob Sie in Teams angemeldet sind.",
+            L"No link arrived from Teams. If a calendar entry with the same subject still appears, take the link from there. Otherwise check that you are signed in to Teams.");
     else if (!again && GetTickCount64()>job.until)
         finish(L"Von Teams kam kein Link. Falls Teams ein Formular geöffnet hat, klicken Sie dort auf Speichern und nehmen Sie den Link aus dem neuen Kalendereintrag. Prüfen Sie sonst, ob die Teams-App angemeldet ist.",
             L"No link arrived from Teams. If Teams opened a form, click Save there and take the link from the new calendar entry. Otherwise check that the Teams app is signed in.");
@@ -678,14 +725,23 @@ static void ask_teams(void)
         finish(L"Der Termin konnte nicht gelesen werden.",L"Could not read the appointment.");
         return;
     }
+    enum companion companion=find_companion(folder,ARRAYSIZE(folder));
+    if (companion==NOT_READY) {
+        finish(L"Teams muss einmal neu gestartet werden, damit es Besprechungen für Outlook anlegen kann. Beenden Sie Teams über das Symbol in der Leiste, öffnen Sie es wieder und klicken Sie noch einmal auf den Knopf.",
+            L"Teams needs one restart before it can create meetings for Outlook. Quit Teams from its tray icon, open it again and click the button once more.");
+        return;
+    }
     release(find_entry(job.app,m,TRUE));
-    if (request_folder(folder,ARRAYSIZE(folder))) {
+    if (companion==READY) {
         add_request(&link,folder);
         const WCHAR *id=wcsstr(link.text,L"#ms365=");
-        if (id && wcslen(folder)+36<ARRAYSIZE(job.refusal)) swprintf(job.refusal,ARRAYSIZE(job.refusal),L"%ls%ls.no",folder,id+7);
+        /* Without the request Teams would open its form. */
+        if (!id) { finish(L"Der Auftrag an Teams konnte nicht gespeichert werden.",L"Could not save the request for Teams."); return; }
+        swprintf(job.request,ARRAYSIZE(job.request),L"%ls%ls",folder,id+7);
+        job.pickup=GetTickCount64()+45*1000;
     }
     if (!open_link(link.text)) { finish(L"Teams konnte nicht geöffnet werden.",L"Could not open Teams."); return; }
-    job.until=GetTickCount64()+10*60*1000;
+    job.until=GetTickCount64()+(*job.request ? 3 : 10)*60*1000; /* Longer if the user has to save a form. */
     job.timer=SetTimer(NULL,0,1000,look_for_entry);
     if (!job.timer) finish(L"Der Teams-Link konnte nicht abgeholt werden.",L"Could not wait for the Teams link.");
 }
@@ -734,13 +790,13 @@ static const WCHAR *button_label(BOOL de)
     return de ? L"Teams-Besprechung" : L"Teams meeting";
 }
 
-static BSTR ribbon_xml(BOOL de)
+static BSTR ribbon_xml(BOOL de, BOOL form)
 {
-    WCHAR xml[1600];
-    swprintf(xml,1600,ribbon_format,
-        de ? L"Teams-Besprechung" : L"Teams meeting",
-        de ? L"Fügt den Teams-Link in diese Einladung ein. Das dauert meist unter einer halben Minute. Lassen Sie das Fenster so lange offen. Falls Teams ein Formular öffnet, klicken Sie dort auf Speichern. Senden Sie die Einladung danach wie gewohnt."
-           : L"Adds the Teams link to this invitation. This usually takes less than half a minute. Keep the window open until then. If Teams opens a form, click Save there. Then send the invitation as usual.");
+    WCHAR xml[1600], tip[600];
+    swprintf(tip,600,de ? L"Fügt den Teams-Link in diese Einladung ein. Das dauert meist unter einer halben Minute. Lassen Sie das Fenster so lange offen.%ls Senden Sie die Einladung danach wie gewohnt."
+        : L"Adds the Teams link to this invitation. This usually takes less than half a minute. Keep the window open until then.%ls Then send the invitation as usual.",
+        !form ? L"" : de ? L" Teams öffnet dazu ein Formular. Klicken Sie dort auf Speichern." : L" Teams opens a form for this. Click Save there.");
+    swprintf(xml,1600,ribbon_format,de ? L"Teams-Besprechung" : L"Teams meeting",tip);
     return SysAllocString(xml);
 }
 
@@ -869,7 +925,9 @@ static HRESULT WINAPI rib_custom(Ribbon *r, BSTR id, BSTR *xml)
 {
     if (!xml) return E_POINTER;
     *xml=NULL;
-    if (id && !wcscmp(id,L"Microsoft.Outlook.Appointment")) *xml=ribbon_xml(german(from_ribbon(r)->app));
+    WCHAR folder[MAX_PATH*2];
+    if (id && !wcscmp(id,L"Microsoft.Outlook.Appointment"))
+        *xml=ribbon_xml(german(from_ribbon(r)->app),find_companion(folder,ARRAYSIZE(folder))==NO_COMPANION);
     return S_OK;
 }
 static const RibbonVtbl rib_vtbl={rib_query,rib_addref,rib_release,rib_typecount,rib_typeinfo,rib_names,rib_invoke,rib_custom};
