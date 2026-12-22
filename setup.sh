@@ -14,6 +14,8 @@
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
+#   ./setup.sh teams     Add a Teams meeting button to Outlook's appointment window
+#   ./setup.sh undo-teams  Remove the Teams meeting button
 #   ./setup.sh test-shaders   Check Direct2D shader reuse and time device creation
 #   ./setup.sh test-http   Test WinHTTP locally with synthetic responses
 #   ./setup.sh outlook-home  Start Outlook attachment saves in the Linux home directory
@@ -190,6 +192,32 @@ chat() (
   mv -f "$tmp" "$system32/ms365-chat.exe"
   "$R/ms365" exec "$system32/ms365-chat.exe" --register
   touch "$R/data/prefix/.ms365-chat"
+)
+
+teams() (
+  local system32="$R/data/prefix/pfx/drive_c/windows/system32" tmp=''
+  [[ -d "$system32" ]] || { echo "Install Office first" >&2; exit 1; }
+  if [[ ${1:-} == undo-teams ]]; then
+    [[ ! -f "$system32/ms365teams.dll" ]] || "$R/ms365" exec regsvr32 /s /u ms365teams.dll
+    rm -f -- "$system32/ms365teams.dll"
+    exit
+  fi
+  [[ $(xdg-mime query default x-scheme-handler/msteams) == *.desktop ]] ||
+    { echo "Install a Linux Teams app that opens msteams links first" >&2; exit 1; }
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  # The Windows headers declare the exported functions without dllexport.
+  local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -Wno-dll-attribute-on-redeclaration)
+  local libs=(-lshell32 -ladvapi32 -luser32 -loleaut32 -lole32 -luuid)
+  "${compiler[@]}" -o "$R/tools/outlook-teams-test.exe" "$R/tests/outlook-teams.c" "${libs[@]}"
+  "$R/ms365" exec "$R/tools/outlook-teams-test.exe"
+  "${compiler[@]}" -s -shared -o "$R/tools/ms365teams.dll" "$R/tools/outlook-teams.c" "${libs[@]}"
+  # Rename into place. A running Outlook keeps its mapped copy.
+  trap '[[ -z $tmp ]] || rm -f -- "$tmp"' EXIT
+  tmp=$(mktemp "$system32/ms365teams.XXXXXX")
+  install -m755 "$R/tools/ms365teams.dll" "$tmp"
+  mv -f "$tmp" "$system32/ms365teams.dll"
+  "$R/ms365" exec regsvr32 /s ms365teams.dll
+  echo "Restart Outlook to see the Teams meeting button."
 )
 
 redraw() (
@@ -464,4 +492,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,23p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; chat) chat;; teams|undo-teams) teams "$1";; automation) automation;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,25p "$0";; esac

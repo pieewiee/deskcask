@@ -17,6 +17,7 @@
 !/tests/outlook-redraw.c
 !/tests/outlook-automation.vbs
 !/tests/outlook-storage.c
+!/tests/outlook-teams.c
 !/tests/outlook-chat.c
 !/tests/outlook-shaders.c
 !/tests/outlook-http.c
@@ -34,6 +35,7 @@
 !/tools/word-segmenter.cpp
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c
+!/tools/outlook-teams.c
 !/tools/outlook-pdf.py
 !/tools/outlook-handler.idl
 !/tools/outlook-chat.c

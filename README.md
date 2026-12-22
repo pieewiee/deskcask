@@ -163,6 +163,18 @@ key='HKCU\Software\Microsoft\Office\16.0\Common\ContactCard'
 ./ms365 exec reg delete "$key" /v TurnOnLegacyGALDialog /f
 ```
 
+### Teams meetings from Outlook
+
+Microsoft's Teams add-in for Outlook needs the Windows Teams client, so new meetings have no Teams button here. With a Linux Teams app registered for `msteams:` links, such as Teams Companion, run `./setup.sh teams` and restart Outlook. The appointment window then shows **Teams meeting** (**Teams-Besprechung**).
+
+1. Fill in the meeting in Outlook and click the button. Teams opens its form for a new meeting with subject, time, attendees and text.
+2. Check the form and send it from Teams. Teams creates the join link, and the meeting appears in the Outlook calendar after the next sync.
+3. Close the Outlook draft without sending it. Otherwise the attendees get two invitations.
+
+The button sends nothing itself and stores nothing. It uses the [new meeting link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-workflow) documented by Microsoft, which has no parameters for a location or a recurrence. Outlook names these, unresolved attendees and texts that are too long, so you can add them in Teams.
+
+`tools/outlook-teams.c` is a small COM add-in that runs inside Outlook and reads only the open appointment, only after a click. Its class is registered for the whole prefix, because Wine does not find per-user classes through `HKEY_CLASSES_ROOT`. `./setup.sh undo-teams` removes it.
+
 ### Outlook rendering
 
 Two Wine patches fix how Outlook's windows reach an X11 screen, including XWayland:
