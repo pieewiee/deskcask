@@ -369,7 +369,7 @@ class Maintenance(unittest.TestCase):
             return subprocess.check_output(["git", *args], cwd=self.root, text=True)
         git("init", "-q", "-b", "main")
         for name in ("office-classes.reg", "local/start.sh", "runner/wine", "tools/debug.log",
-                     "sso/helper.py", "backups/prefix/user.reg", "patches/new.patch",
+                     "private/helper.py", "backups/prefix/user.reg", "patches/new.patch",
                      "patches/windows.web/local.c", "dl/archive", "other.txt"):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)

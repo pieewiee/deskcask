@@ -130,7 +130,7 @@ Some calls are placeholders that return success without doing anything. This inc
 
 `./ms365 status` shows the configured product and the installed apps. The launcher reads the installed Home, Business or ProPlus product ID from the Wine prefix for subsequent launches, status checks and repairs. An explicit `MS365_PRODUCT` takes precedence. Changing the variable alone does not convert an existing installation. Use a separate prefix when switching editions and keep a backup until you have verified sign-in and your documents.
 
-The repository contains build scripts, Wine patches and maintenance utilities. Office, the runtime, user data and machine-specific sign-in integrations stay on the local machine. A fresh clone will not reproduce an existing managed-device sign-in.
+The repository contains build scripts, Wine patches and maintenance utilities. Office, the runtime and user data stay on the local machine.
 
 The Wine build step produces the X11 driver, win32u, WinHTTP, D3DCompiler 47, Windows.Web, combase, VBScript, OLE32, the Media Foundation libraries for PowerPoint video, Direct2D for OneNote and the Wayland driver. Use `./setup.sh winefix` to rebuild selected components in an existing build tree. Stop all Office applications before replacing any runtime components.
 
