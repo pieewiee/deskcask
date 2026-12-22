@@ -151,6 +151,38 @@ class Maintenance(unittest.TestCase):
                 finally:
                     app.terminate()
 
+    def test_slow_outlook_start_and_session_end(self):
+        (self.prefix / ".ms365-classes").write_text("5-base")
+        (self.root / "upstream/ms365.sh").write_text('echo "$*" >> "$R/launches"\nread -r _\n')
+        (self.root / "tools/outlook-redraw.exe").touch()
+        ticks, log = self.root / "ticks", self.root / "launches"
+        ticks.touch()
+        env = {"WINEPREFIX": str(self.prefix / "pfx") + "/"}
+        with subprocess.Popen(["sleep", "30"], env=env) as app, subprocess.Popen(["sleep", "30"], env=env) as notifier:
+            # Outlook appears after far more than 60 polls. Fake sleeps keep the test short.
+            for name, body in (("sleep", f'echo >> "{ticks}"; exec /usr/bin/env -i /bin/sleep .01'),
+                               ("pgrep", f'case "$*" in -f*) exit 0;; *AppV*) echo {notifier.pid};; '
+                                         f'*) [ "$(wc -l < "{ticks}")" -lt 300 ] || echo {app.pid};; esac')):
+                file = self.root / "tools" / name
+                file.write_text("#!/bin/sh\n" + body + "\n")
+                file.chmod(0o755)
+            with subprocess.Popen(["./ms365", "run", "outlook"], cwd=self.root, stdin=subprocess.PIPE, text=True,
+                                  env=dict(PATH=os.environ["PATH"])) as first:
+                try:
+                    for _ in range(500):
+                        if log.exists() and "redraw.exe watch" in log.read_text():
+                            break
+                        time.sleep(.02)
+                    self.assertIn("outlook-redraw.exe watch", log.read_text())
+                    self.assertIsNone(notifier.poll())
+                    app.terminate()
+                    app.wait()
+                    notifier.wait(timeout=5)
+                finally:
+                    app.terminate()
+                    notifier.terminate()
+                    first.communicate("done\n", timeout=5)
+
     def test_outlook_script_requires_running_instance(self):
         script = self.root / "example folder" / "test file.vbs"
         script.parent.mkdir()

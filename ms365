@@ -161,6 +161,17 @@ outlook_running() {
   outlook_pid=${pids%%$'\n'*}
   [[ -n $outlook_pid ]]
 }
+# The first start after an update or a crash can take minutes. Wait at least
+# 30 seconds, then at most ten minutes while the launcher is still busy.
+wait_for_outlook() {
+  local i
+  for (( i = 0; i < 1200; i++ )); do
+    if outlook_running; then return 0; fi
+    (( i < 60 )) || kill -0 $$ 2>/dev/null || return 1
+    sleep 0.5
+  done
+  return 1
+}
 if [[ ${1:-} == outlook-check || ${1:-} == outlook-script ]]; then
   if [[ $1 == outlook-check && $# == 1 ]]; then
     set -- outlook-script "$R/tests/outlook-automation.vbs"
@@ -206,7 +217,7 @@ if [[ $# == 2 && $1 == run && $2 == outlook && ! -v MS365_APP_ARGS ]]; then
   else
     launcher=$$
     (
-      for _ in {1..120}; do
+      for _ in {1..1200}; do
         kill -0 "$launcher" 2>/dev/null || break
         outlook_running && break
         sleep 0.5
@@ -290,10 +301,7 @@ fi
 # The optional PDF broker runs outside the Steam runtime, until Outlook exits.
 if [[ ${1:-} == run && ${2:-} == outlook && -f $MS365_PREFIX/.ms365-pdf && -x $R/tools/outlook-pdf.py ]]; then
   (
-    for _ in {1..60}; do
-      if outlook_running; then exec "$R/tools/outlook-pdf.py" --serve "$outlook_pid"; fi
-      sleep 0.5
-    done
+    if wait_for_outlook; then exec "$R/tools/outlook-pdf.py" --serve "$outlook_pid"; fi
   ) </dev/null >/dev/null 2>&1 &
 fi
 
@@ -301,21 +309,36 @@ fi
 chat="$MS365_PREFIX/pfx/drive_c/windows/system32/ms365-chat.exe"
 if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_CHAT:-1} == 1 && -f $chat && -f $MS365_PREFIX/.ms365-chat ]]; then
   (
-    for _ in {1..60}; do
-      if outlook_running; then exec "$R/ms365" exec "$chat" --watch; fi
-      sleep 0.5
-    done
+    if wait_for_outlook; then exec "$R/ms365" exec "$chat" --watch; fi
   ) </dev/null >/dev/null 2>&1 &
 fi
 
 # Wait until Proton has started Outlook before attaching the repaint helper.
 if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_REDRAW:-1} == 1 && -f $redraw ]]; then
   (
-    for _ in {1..60}; do
-      if outlook_running; then exec "$R/ms365" redraw watch; fi
-      sleep 0.5
-    done
+    if wait_for_outlook; then exec "$R/ms365" redraw watch; fi
   ) </dev/null 2>/dev/null | grep -E '^Outlook exit status: 0x[0-9a-f]{8}\s*$' >&2 &
+fi
+
+# The App-V notifier outlives the Office apps and keeps the whole Wine session open, with
+# old libraries and all launchers. End it when no app has been running for 30 seconds.
+if [[ ${1:-} == run ]]; then
+  launcher=$$
+  (
+    exec 7>>"$MS365_HOME/.session-end.lock"
+    flock -xn 7 || exit 0
+    seen=0 idle=0
+    while sleep 10; do
+      if [[ -n $(prefix_pids '(winword|excel|powerpnt|onenote|outlook|integrator|setup)\.exe|OfficeC2RClient') ]]; then
+        seen=1 idle=0
+      elif [[ $seen == 0 ]]; then
+        kill -0 "$launcher" 2>/dev/null || exit 0
+      elif (( ++idle >= 3 )); then
+        for pid in $(prefix_pids 'AppVShNotify\.ex'); do kill "$pid" 2>/dev/null || true; done
+        exit 0
+      fi
+    done
+  ) </dev/null >/dev/null 2>&1 9<&- &
 fi
 
 # Under Wine the progress window and the App-V notifier stay open after a finished
