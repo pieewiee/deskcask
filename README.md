@@ -285,22 +285,19 @@ key='HKCU\Software\Microsoft\Office\16.0\Common\ContactCard'
 
 ### Teams meetings from Outlook
 
-Microsoft's Teams add-in for Outlook needs the Windows Teams client, so new meetings have no Teams button here. With a Linux Teams app registered for `msteams:` links, run `./setup.sh teams` and restart Outlook. The appointment window then shows **Teams meeting** (**Teams-Besprechung**).
+`./setup.sh teams` installs Microsoft's own Teams Meeting Add-in, the same one that Windows uses. The appointment window then has Microsoft's **Teams Meeting** (**Teams-Besprechung**) button. Sign in to Outlook with your work account first, close all Office apps and have `7z` installed. The Teams app itself is not needed.
 
-Fill in subject and time, click the button and keep the window open. After about 15 to 30 seconds the invitation contains Microsoft's text with join link, meeting ID and dial-in numbers. Then send it from Outlook as usual. The button itself sends nothing.
+The setup makes these changes in the Office prefix:
 
-Teams creates the meeting. The add-in passes a [new meeting link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-workflow) with only the subject and the time to the Teams app. The Teams app saves an entry without attendees, Exchange syncs it to Outlook, and the add-in copies text and meeting data into the open appointment. It then moves the entry to Deleted Items. The join link stays valid.
+- It downloads .NET Framework 4.8 and 4.0 (120 MB) and the Teams package (310 MB) from Microsoft and keeps only the add-in from the latter. .NET stays installed after `./setup.sh undo-teams`. Back up the prefix first if you want to go back completely.
+- On Windows the Teams app tells the add-in who is signed in. Here `tools/outlook-teams.py` writes that file from the work account Office already uses. It copies the account's identifiers, no passwords or tokens. With several work accounts, name one: `./setup.sh teams name@example.com`.
+- The add-in signs in through Microsoft's sign-in library, which on Windows 10 and later expects the Windows account broker. Wine has none. `patches/shim-teams-addin.diff` reports Windows 8.1 to this one library, so that it talks to Microsoft's sign-in service directly. The rules of your organization still apply there. If they refuse the sign-in, the button shows an error.
 
-- Teams Companion has to be running. It saves the entry in the background and opens no window. If that fails, Outlook says so. In other Teams apps, the form opens and you click **Save** there. Don't add attendees in that form.
-- After you install or update this feature in Teams Companion, quit and reopen Teams Companion once. Until then the button only asks for that restart. If you change to another Teams app, run `./setup.sh teams` again.
-- The add-in accepts only an entry with the same subject and time, no attendees and a Teams join link that was not in Outlook at the click. It waits up to three minutes, or ten if you save the form yourself. If no link arrives, it says so.
-- This also works during a Teams call. Teams Companion uses a separate hidden session that can't reach the microphone, camera or screen.
-- For a background save, the add-in puts a one-time file with the link into `~/.local/state/teams-companion/meetings`, a private folder that Teams Companion checks every second. It opens no `msteams:` link there, because the desktop would first ask which app to use. A link alone can't save anything, so a web page or message can't create meetings this way.
-- Teams doesn't learn about later changes in Outlook. The link still works after you move or cancel the appointment, but Teams keeps the old time. All dates of a series share one link.
-- Teams doesn't know the attendees you invite in Outlook. If your lobby setting admits only invited people, they may wait in the lobby. You can change this under **Meeting options** in the invitation.
-- Microsoft lets the link of a single meeting [expire 60 days](https://learn.microsoft.com/en-us/microsoftteams/limits-specifications-teams) after its scheduled time.
+Good to know:
 
-`tools/outlook-teams.c` is a small COM add-in that runs inside Outlook. After a click it reads the open appointment and the newest calendar entries. Its class is registered for the whole prefix, because Wine does not find per-user classes through `HKEY_CLASSES_ROOT`. `./setup.sh undo-teams` removes it.
+- Private Microsoft accounts can't create meetings with this add-in.
+- The Windows Teams app also passes on your organization's settings for the add-in. They are not read here, so the add-in uses its defaults.
+- Run `./setup.sh teams` again after you change the account or update the runner. To get a newer add-in, delete `dl/teams-addin.msi` first.
 
 ### Outlook rendering
 
@@ -409,7 +406,7 @@ In this repository:
 | Scripts, tools, tests, documentation and other files not listed below | LGPL-2.1-or-later |
 | `patches/*.patch` and `patches/*.diff` for Wine | LGPL-2.1-or-later, derived from [Wine](https://www.winehq.org/) and the GE-Proton changes to it |
 | `patches/windows.web/` | LGPL-2.1-or-later, Wine source with its original copyright notices. `json_array.c` is modified, see `patches/windows.web-jsonarray-ivector.diff`. |
-| `patches/shim-passive-instance.diff` | LGPL-2.1-or-later, derived from [office365_flake](https://github.com/Tombert/office365_flake), Copyright (C) 2026 Thomas Gebert |
+| `patches/shim-passive-instance.diff`, `patches/shim-teams-addin.diff` | LGPL-2.1-or-later, derived from [office365_flake](https://github.com/Tombert/office365_flake), Copyright (C) 2026 Thomas Gebert |
 
 Downloaded by `setup.sh` or the installer, not part of this repository:
 
@@ -424,6 +421,6 @@ Downloaded by `setup.sh` or the installer, not part of this repository:
 | pefile | MIT |
 | Selawik fonts | SIL Open Font License 1.1 |
 | Steam Runtime and its SDK image | many packages with their own licenses |
-| Microsoft Office, Office Deployment Tool, WebView2, core fonts, MSXML, RichEdit and GDI+ | proprietary, Microsoft's terms apply |
+| Microsoft Office, Office Deployment Tool, WebView2, core fonts, MSXML, RichEdit, GDI+, .NET Framework and the Teams Meeting Add-in | proprietary, Microsoft's terms apply |
 
 Microsoft Office is not included and not covered by the license of this project. You need your own license for it.

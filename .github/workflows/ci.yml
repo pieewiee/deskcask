@@ -90,7 +90,6 @@ jobs:
             case $src in
               tools/powerpoint-sensor.c) continue ;;  # A DLL, built above
               tests/outlook-storage.c) continue ;;    # Runs on Linux in the patches job
-              tools/outlook-teams.c) flags=(-shared -Wno-dll-attribute-on-redeclaration) ;;
               tests/powerpoint-video.c) flags=(-municode -lmf -lmfplat -lmfuuid) ;;
             esac
             echo "$src"
@@ -107,6 +106,7 @@ jobs:
           # Linking needs the export list of ole32.dll from the 560 MB runner.
           cp upstream/ole32-shim/shim.c "$out/"
           patch --batch --fuzz=0 "$out/shim.c" < patches/shim-passive-instance.diff
+          patch --batch --fuzz=0 "$out/shim.c" < patches/shim-teams-addin.diff
           "${cc[@]}" -c -o "$out/shim.o" "$out/shim.c"
 
   patches:
@@ -135,7 +135,7 @@ jobs:
           wine=shims/build/wayland/work/proton-ge-custom/wine
           for diff in patches/*.diff; do
             case ${diff##*/} in
-              shim-passive-instance.diff|d2d1-onenote.diff) continue ;;  # Other sources
+              shim-*.diff|d2d1-onenote.diff) continue ;;  # Other sources
               windows.web-jsonarray-ivector.diff) continue ;;            # Checked below
             esac
             echo "$diff"

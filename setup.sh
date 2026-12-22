@@ -15,8 +15,8 @@
 #   ./setup.sh redraw    Rebuild the Outlook repaint helper
 #   ./setup.sh test-redraw  Check synthetic Outlook controls inside the Wine prefix
 #   ./setup.sh chat      Build, test and register Teams chat links in the Office prefix
-#   ./setup.sh teams     Add a Teams meeting button to Outlook's appointment window
-#   ./setup.sh undo-teams  Remove the Teams meeting button
+#   ./setup.sh teams     Install Microsoft's Teams Meeting Add-in for Outlook
+#   ./setup.sh undo-teams  Remove the add-in again. .NET Framework stays
 #   ./setup.sh test-shaders   Check Direct2D shader reuse and time device creation
 #   ./setup.sh test-http   Test WinHTTP locally with synthetic responses
 #   ./setup.sh test-video   Test video pause, resume and packet order in a temporary prefix
@@ -224,39 +224,80 @@ chat() (
 )
 
 teams() (
-  local system32="$R/data/prefix/pfx/drive_c/windows/system32" tmp=''
+  local pfx="$R/data/prefix/pfx" net48=ndp48-x86-x64-allos-enu.exe net40=dotNetFx40_Full_x86_x64.exe
+  local system32="$pfx/drive_c/windows/system32" syswow64="$pfx/drive_c/windows/syswow64"
+  local local="$pfx/drive_c/users/steamuser/AppData/Local" pid folder
+  local settings="$local/Publishers/8wekyb3d8bbwe/TeamsSharedConfig"
+  local key='HKLM\Software\Classes\TeamsAddin.FastConnect\CLSID'
   [[ -d "$system32" ]] || { echo "Install Office first" >&2; exit 1; }
-  if [[ ${1:-} == undo-teams ]]; then
-    [[ ! -f "$system32/ms365teams.dll" ]] || "$R/ms365" exec regsvr32 /s /u ms365teams.dll
+  for pid in $(pgrep -ix '(outlook|winword|excel|powerpnt|onenote)\.exe'); do
+    ! grep -zFqx -e "WINEPREFIX=${pfx%/pfx}" -e "WINEPREFIX=$pfx" -e "WINEPREFIX=$pfx/" "/proc/$pid/environ" 2>/dev/null ||
+      { echo "Close all Office apps first" >&2; exit 1; }
+  done
+  # Earlier versions had a button of their own.
+  if [[ -f "$system32/ms365teams.dll" ]]; then
+    "$R/ms365" exec regsvr32 /s /u ms365teams.dll
     rm -f -- "$system32/ms365teams.dll"
+  fi
+  if [[ $1 == undo-teams ]]; then
+    [[ ! -s "$DL/teams-addin.msi" ]] || "$R/ms365" exec msiexec /x "Z:$DL/teams-addin.msi" /qn
+    "$R/ms365" exec reg delete "$key" /f || true
+    rm -f -- "$settings/tma_settings.json" "$settings/app_switcher_settings.json"
+    # The package removes its registration, but not its files.
+    rm -rf -- "${local:?}/Microsoft/TeamsMeetingAdd-in"
     exit
   fi
-  local handler
-  handler=$(xdg-mime query default x-scheme-handler/msteams)
-  [[ $handler == *.desktop ]] ||
-    { echo "Install a Linux Teams app that opens msteams links first" >&2; exit 1; }
-  # This folder tells the button to wait until Teams Companion can save meetings
-  # in the background. Without the folder it lets the Teams app open its form.
-  if [[ $handler == teams-app.desktop ]]; then
-    install -d -m700 "$HOME/.local/state/teams-companion/meetings"
-  elif [[ -d $HOME/.local/state/teams-companion/meetings ]]; then
-    rm -f "$HOME/.local/state/teams-companion/meetings/ready"
-    rmdir "$HOME/.local/state/teams-companion/meetings"
+  python3 "$R/tools/outlook-teams.py" "$local" "${@:2}"
+  command -v 7z >/dev/null || { echo "Install 7z first (7zip or p7zip)" >&2; exit 1; }
+  # The launcher copies the library at the next start of an app. The installers below need it now.
+  ole32_shim
+  cp --remove-destination --no-preserve=mode "$R/shims/ole32.dll" "$system32/ole32.dll"
+  tmp=$(mktemp -d "$DL/teams.XXXXXX")
+  trap 'rm -rf -- "$tmp"' EXIT
+
+  # The add-in needs Microsoft's .NET Framework. Wine Mono can't host it.
+  get "https://download.visualstudio.microsoft.com/download/pr/7afca223-55d2-470a-8edc-6a1739ae3252/abd170b4b0ec15ad0222a809b761a036/$net48" $net48
+  get "https://download.microsoft.com/download/9/5/A/95A9616B-7A37-4AF6-BC36-D6EA96C8DAAE/$net40" $net40
+  (cd "$DL" && sha256sum -c "$R/dotnet.sha256")
+  # The complete installer starts with .NET 4.0, which deletes a file of the runner through a link,
+  # and fails. Install the 4.8 package directly. It fails if it can't write to mscoree.dll, which is
+  # a link to a read-only file of the runner, so put a copy there.
+  if [[ ! -f "$pfx/drive_c/windows/Microsoft.NET/Framework64/v4.0.30319/clr.dll" ]]; then
+    for folder in "$system32" "$syswow64"; do
+      cp --remove-destination --no-preserve=mode "$(readlink -f "$folder/mscoree.dll")" "$folder/mscoree.dll"
+    done
+    7z x -y -bso0 -bsp0 -o"$tmp" "$DL/$net48" -x'!NetFx4*'
+    WINEDLLOVERRIDES="fusion=b;winemenubuilder.exe=d" "$R/ms365" exec msiexec /i "Z:$tmp/netfx_Full_x64.msi" /qn EXTUI=1
   fi
-  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
-  # The Windows headers declare the exported functions without dllexport.
-  local compiler=("$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -Wno-dll-attribute-on-redeclaration)
-  local libs=(-lshell32 -ladvapi32 -luser32 -loleacc -loleaut32 -lole32 -luuid)
-  "${compiler[@]}" -o "$R/tools/outlook-teams-test.exe" "$R/tests/outlook-teams.c" "${libs[@]}"
-  "$R/ms365" exec "$R/tools/outlook-teams-test.exe"
-  "${compiler[@]}" -s -shared -o "$R/tools/ms365teams.dll" "$R/tools/outlook-teams.c" "${libs[@]}"
-  # Rename into place. A running Outlook keeps its mapped copy.
-  trap '[[ -z $tmp ]] || rm -f -- "$tmp"' EXIT
-  tmp=$(mktemp "$system32/ms365teams.XXXXXX")
-  install -m755 "$R/tools/ms365teams.dll" "$tmp"
-  mv -f "$tmp" "$system32/ms365teams.dll"
-  "$R/ms365" exec regsvr32 /s ms365teams.dll
-  echo "Restart Outlook to see the Teams meeting button."
+  # Then replace it with Microsoft's loader. Only .NET 4.0 contains that file. This also repairs the
+  # prefix after a runner update, which restores the link.
+  7z x -y -bso0 -bsp0 -o"$tmp" "$DL/$net40" netfx_Core.mzz
+  7z x -y -bso0 -bsp0 -o"$tmp" "$tmp/netfx_Core.mzz" _003_mscoree_dll_{amd64,x86} _017_mscorees_dll_{amd64,x86}
+  cp --remove-destination --no-preserve=mode "$tmp/_003_mscoree_dll_amd64" "$system32/mscoree.dll"
+  cp --remove-destination --no-preserve=mode "$tmp/_003_mscoree_dll_x86" "$syswow64/mscoree.dll"
+  cp --remove-destination --no-preserve=mode "$tmp/_017_mscorees_dll_amd64" "$system32/mscorees.dll"
+  cp --remove-destination --no-preserve=mode "$tmp/_017_mscorees_dll_x86" "$syswow64/mscorees.dll"
+  local net='Microsoft\.NETFramework' software
+  for software in 'HKLM\Software' 'HKLM\Software\Wow6432Node'; do
+    folder='C:\windows\Microsoft.NET\Framework64\'
+    [[ $software != *Wow6432Node ]] || folder='C:\windows\Microsoft.NET\Framework\'
+    "$R/ms365" exec reg add "$software\\$net" /v InstallRoot /d "$folder" /f
+    "$R/ms365" exec reg add "$software\\$net\\Policy\\v4.0" /v 30319 /d 30319-30319 /f
+  done
+  "$R/ms365" exec reg add 'HKCU\Software\Wine\DllOverrides' /v mscoree /d native /f
+
+  # Microsoft ships the add-in inside the Teams package. Teams itself is not installed.
+  if [[ ! -s "$DL/teams-addin.msi" ]]; then
+    curl -fL --retry 3 -o "$tmp/teams.msix" 'https://go.microsoft.com/fwlink/?linkid=2196106'
+    unzip -ojq "$tmp/teams.msix" MicrosoftTeamsMeetingAddinInstaller.msi -d "$tmp"
+    mv "$tmp/MicrosoftTeamsMeetingAddinInstaller.msi" "$DL/teams-addin.msi"
+  fi
+  "$R/ms365" exec msiexec /i "Z:$DL/teams-addin.msi" /qn
+  # The package relies on CurVer, which Wine's CLSIDFromProgID does not follow.
+  "$R/ms365" exec reg add "$key" /ve /d '{19A6E644-14E6-4A60-B8D7-DD20610A871D}' /f
+  compgen -G "$local/Microsoft/TeamsMeetingAdd-in/*/x64/Microsoft.Teams.AddinLoader.dll" >/dev/null ||
+    { echo "The add-in was not installed" >&2; exit 1; }
+  echo "Start Outlook to see Microsoft's Teams meeting button."
 )
 
 redraw() (
@@ -291,18 +332,29 @@ build_text() (
   mv -f "$R/shims/ms365text.new.dll" "$R/shims/ms365text.dll"
 )
 
+# Office loads this in place of ole32.dll. The launcher copies it into the prefix.
+ole32_shim() (
+  upstream
+  local U=$R/upstream b=$R/shims/build
+  export ZIG_GLOBAL_CACHE_DIR="$b/zig-cache" ZIG_LOCAL_CACHE_DIR="$b/zig-local"
+  mkdir -p "$b"; cd "$b"
+  # An interrupted setup can leave a venv without pefile. Rebuild it then.
+  "$b/venv/bin/python" -Ic 'import pefile' 2>/dev/null || { python3 -m venv --clear "$b/venv"; "$b/venv/bin/pip" -q install pefile==2024.8.26; }
+  "$b/venv/bin/python" -I "$U/ole32-shim/gen-def.py" "$R/runner/$GE/files/lib/wine/x86_64-windows/ole32.dll" "$b/ole32.def"
+  # Fix the passive second instance, then support Microsoft's Teams add-in.
+  cp -f "$U/ole32-shim/shim.c" "$b/shim.c"
+  patch -s "$b/shim.c" < "$R/patches/shim-passive-instance.diff"
+  patch -s "$b/shim.c" < "$R/patches/shim-teams-addin.diff"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ole32.dll" "$b/shim.c" "$b/ole32.def" "${extra_sources[@]}"
+)
+
 shims() {
   upstream
   local zig=$R/runner/zig/zig U=$R/upstream b=$R/shims/build
   export ZIG_GLOBAL_CACHE_DIR=$b/zig-cache ZIG_LOCAL_CACHE_DIR=$b/zig-local
-  # An interrupted setup can leave a venv without pefile. Rebuild it then.
-  "$b/venv/bin/python" -Ic 'import pefile' 2>/dev/null || { python3 -m venv --clear "$b/venv"; "$b/venv/bin/pip" -q install pefile==2024.8.26; }
   mkdir -p "$b"; cd "$b"
   "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/sppc.dll" "$U/sppc/sppc.c"
-  "$b/venv/bin/python" -I "$U/ole32-shim/gen-def.py" "$R/runner/$GE/files/lib/wine/x86_64-windows/ole32.dll" "$b/ole32.def"
-  # Apply the passive second instance fix before linking the shim.
-  cp -f "$U/ole32-shim/shim.c" "$b/shim.c"; patch -s "$b/shim.c" < "$R/patches/shim-passive-instance.diff"
-  "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ole32.dll" "$b/shim.c" "$b/ole32.def" "${extra_sources[@]}"
+  ole32_shim
   "$zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ms365uia.dll" "$U/uia-shim/uia.c" -lole32 -luuid
   # Override the Wine signature at offset 64 so Proton loads the library as native.
   for f in d2d1.dll; do
@@ -543,4 +595,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; test-video) test_video;; chat) chat;; teams|undo-teams) teams "$1";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,27p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; test-video) test_video;; chat) chat;; teams|undo-teams) teams "$@";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,27p "$0";; esac

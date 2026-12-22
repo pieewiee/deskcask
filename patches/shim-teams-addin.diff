@@ -1,0 +1,51 @@
+--- a/ole32-shim/shim.c
++++ b/ole32-shim/shim.c
+@@ -1695,7 +1695,28 @@
+     return hr;
+ }
+ 
++/* ms365 (o365 project): the sign-in library of Microsoft's Teams Meeting Add-in (OneAuth.dll, Office has
++ * no file of that name) asks the Windows account broker on Windows 10 and later. Wine has no broker, so
++ * every sign-in failed with "class not registered". On older Windows the library talks to Microsoft's
++ * sign-in service directly, as Office does here with DisableBrokerForOneAuth. It reads the version from
++ * kernel32.dll: answer Windows 8.1 to this one library. */
++static BOOL WINAPI my_VerQueryValueW(LPCVOID block, LPCWSTR sub, LPVOID *out, PUINT len)
++{
++    typedef BOOL (WINAPI *pVerQueryValueW)(LPCVOID, LPCWSTR, LPVOID *, PUINT);
++    pVerQueryValueW fn = (pVerQueryValueW)real_GetProcAddress(GetModuleHandleA("version.dll"), "VerQueryValueW");
++    if (!fn || !fn(block, sub, out, len)) return FALSE;
++    if (sub && sub[0] == L'\\' && !sub[1] && out && *out && len && *len >= sizeof(VS_FIXEDFILEINFO)) {
++        VS_FIXEDFILEINFO *v = *out;
++        if (v->dwSignature == VS_FFI_SIGNATURE && HIWORD(v->dwProductVersionMS) == 10) {
++            v->dwFileVersionMS = v->dwProductVersionMS = MAKELONG(3, 6);
++            v->dwFileVersionLS = v->dwProductVersionLS = MAKELONG(0, 9600);
++        }
++    }
++    return TRUE;
++}
++
+ static const struct patch PATCHES[] = {
++    { "version.dll",  "VerQueryValueW",              (void *)my_VerQueryValueW },   /* OneAuth.dll only */
+     { "kernel32.dll", "GetProcAddress",              (void *)my_GetProcAddress },
+     { "winhttp.dll",  "WinHttpSetOption",            (void *)my_WinHttpSetOption },
+     { "winhttp.dll",  "WinHttpQueryOption",          (void *)my_WinHttpQueryOption },
+@@ -1858,6 +1879,7 @@
+             }
+             for (size_t i = 0; i < NPATCHES; i++) {
+                 if (!ieq(dll, PATCHES[i].dll) || strcmp(fn, PATCHES[i].fn) != 0) continue;
++                if (PATCHES[i].repl == (void *)my_VerQueryValueW && !ieq(modname, "OneAuth.dll")) continue;
+                 if ((void *)iat->u1.Function == PATCHES[i].repl) break;
+                 DWORD old;
+                 if (!VirtualProtect(&iat->u1.Function, sizeof(void *), PAGE_READWRITE, &old)) { dbg("VirtualProtect failed", modname, fn); break; }
+@@ -2042,6 +2064,11 @@
+         real_GetDllDirectoryW = (pGetDllDirectoryW)GetProcAddress(k32, "GetDllDirectoryW");
+         GetEnvironmentVariableA("MS365_TRACE_MODULE", g_trace_mod_name, sizeof(g_trace_mod_name));
+         HMODULE ntdll = GetModuleHandleA("ntdll.dll");
++        /* ms365 (o365 project): imports in other modules point into this copy from here on. The .NET
++         * runtime loads ole32 on demand and frees it again, which left those imports dangling. Pin this
++         * copy (flag 1) through ntdll: Office's App-V layer detours GetModuleHandleEx. */
++        LONG (WINAPI *pin)(ULONG, HMODULE) = (void *)GetProcAddress(ntdll, "LdrAddRefDll");
++        if (!pin || pin(1, inst)) OutputDebugStringA("ms365 ole32 shim: could not stay loaded");
+         pLdrRegisterDllNotification reg = ntdll ? (pLdrRegisterDllNotification)GetProcAddress(ntdll, "LdrRegisterDllNotification") : NULL;
+         if (reg) reg(0, on_dll_notify, NULL, &notify_cookie);
+         else OutputDebugStringA("ms365 ole32 shim: LdrRegisterDllNotification unavailable");

@@ -8,6 +8,7 @@
 !/SECURITY.md
 !/versions.env
 !/downloads.sha256
+!/dotnet.sha256
 !/setup.sh
 !/ms365
 !/wine-fixes.reg
@@ -32,7 +33,7 @@
 !/tests/outlook-redraw.c
 !/tests/outlook-automation.vbs
 !/tests/outlook-storage.c
-!/tests/outlook-teams.c
+!/tests/test_outlook_teams.py
 !/tests/outlook-chat.c
 !/tests/outlook-shaders.c
 !/tests/outlook-http.c
@@ -51,7 +52,7 @@
 !/tools/word-segmenter.cpp
 !/tools/word-segmenter.h
 !/tools/outlook-redraw.c
-!/tools/outlook-teams.c
+!/tools/outlook-teams.py
 !/tools/outlook-pdf.py
 !/tools/outlook-handler.idl
 !/tools/outlook-chat.c
@@ -64,6 +65,7 @@
 !/patches/d2d1-onenote.sha256
 !/patches/combase-winrt-error-stubs.patch
 !/patches/shim-passive-instance.diff
+!/patches/shim-teams-addin.diff
 !/patches/vbscript-active-object.diff
 !/patches/ole32-directory-read.diff
 !/patches/oleacc-window-annotations.diff
