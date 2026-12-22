@@ -239,6 +239,9 @@ teams() (
   # in the background. Without the folder it lets the Teams app open its form.
   if [[ $handler == teams-app.desktop ]]; then
     install -d -m700 "$HOME/.local/state/teams-companion/meetings"
+  elif [[ -d $HOME/.local/state/teams-companion/meetings ]]; then
+    rm -f "$HOME/.local/state/teams-companion/meetings/ready"
+    rmdir "$HOME/.local/state/teams-companion/meetings"
   fi
   export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
   # The Windows headers declare the exported functions without dllexport.

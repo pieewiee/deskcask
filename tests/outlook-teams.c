@@ -96,8 +96,8 @@ static int count_files(const WCHAR *folder)
     return n;
 }
 
-/* A click with a real folder. Teams must open only with a request that Teams
- * Companion can read, because any other link shows its form. */
+/* A click with a real folder. Teams Companion gets a request and never a
+ * link, because the desktop would first ask which app to use. */
 static void check_requests(const WCHAR *folder)
 {
     struct fake draft=FAKE({L"Subject",text(L"Plan")},{L"MeetingStatus",number(1)},{L"StartUTC",when(2027,1,5,8,30)},{L"EndUTC",when(2027,1,5,9,0)});
@@ -109,10 +109,10 @@ static void check_requests(const WCHAR *folder)
         job.item=&draft.disp; job.window=&none.disp; job.app=&none.disp;
         opened[0]=boxes=0;
         ask_teams();
-        CHECK(boxes==!is_ready && !*opened==!is_ready && !job.item==!is_ready && count_files(folder)==2*is_ready);
-        if (!is_ready) CHECK(wcsstr(said,L"restart"));
+        CHECK(boxes==!is_ready && !*opened && !job.item==!is_ready && count_files(folder)==2*is_ready);
+        if (!is_ready) CHECK(wcsstr(said,L"not ready"));
     }
-    CHECK(wcsstr(opened,L"#ms365=") && !wcscmp(wcsrchr(job.request,'\\')+1,wcsstr(opened,L"#ms365=")+7));
+    CHECK(GetFileAttributesW(job.request)!=INVALID_FILE_ATTRIBUTES);
     /* Nobody took the request: withdraw it, so that it can't open a form later. */
     KillTimer(NULL,job.timer);
     job.timer=7;
@@ -145,25 +145,20 @@ static void check_link(void)
     CHECK(!meeting_link(&m,&l));
     free(huge);
 
-    /* The request holds exactly the link that Teams gets. */
-    WCHAR folder[MAX_PATH*2], file[MAX_PATH*2], was[LINK_MAX+48];
+    /* The request holds exactly the link. */
+    WCHAR folder[MAX_PATH*2], file[MAX_PATH*2];
     char bytes[2000]={0};
     m.subject=SysAllocString(L"S");
     CHECK(meeting_link(&m,&l));
-    wcscpy(was,l.text);
-    add_request(&l,L"C:\\no such folder\\");
-    CHECK(!wcscmp(l.text,was));
-    CHECK(GetTempPathW(MAX_PATH,folder));
-    add_request(&l,folder);
-    CHECK(!wcsncmp(l.text,was,wcslen(was)) && !wcsncmp(l.text+wcslen(was),L"#ms365=",7) && wcslen(l.text)==wcslen(was)+39);
-    CHECK(wcsspn(l.text+wcslen(was)+7,L"0123456789abcdef")==32);
-    wcscpy(file,folder);
-    wcscat(file,l.text+wcslen(was)+7);
+    CHECK(!save_request(&l,L"C:\\no such folder\\",file,ARRAYSIZE(file)));
+    CHECK(GetTempPathW(MAX_PATH,folder) && !save_request(&l,folder,file,30));
+    CHECK(save_request(&l,folder,file,ARRAYSIZE(file)));
+    CHECK(!wcsncmp(file,folder,wcslen(folder)) && wcslen(file)==wcslen(folder)+32 && wcsspn(file+wcslen(folder),L"0123456789abcdef")==32);
     FILE *f=_wfopen(file,L"rb");
-    CHECK(f && fread(bytes,1,sizeof bytes-1,f)==wcslen(was));
+    CHECK(f && fread(bytes,1,sizeof bytes-1,f)==wcslen(l.text));
     fclose(f);
     CHECK(DeleteFileW(file));
-    for (size_t i=0;i<wcslen(was);i++) CHECK((WCHAR)bytes[i]==was[i]);
+    for (size_t i=0;i<wcslen(l.text);i++) CHECK((WCHAR)bytes[i]==l.text[i]);
 
     SetEnvironmentVariableW(L"WINEHOMEDIR",L"\\??\\Z:\\home\\me");
     CHECK(request_folder(folder,ARRAYSIZE(folder)) && !wcscmp(folder,L"\\\\?\\Z:\\home\\me\\.local\\state\\teams-companion\\meetings\\"));

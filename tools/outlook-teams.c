@@ -194,7 +194,7 @@ static BOOL meeting_link(const struct meeting *m, struct link *l)
 }
 
 /* Teams Companion provides this private folder. A one-time file in it proves
- * that the link comes from here and not from a web page or a message. */
+ * that the request comes from here and not from a web page or a message. */
 static BOOL request_folder(WCHAR *path, UINT size)
 {
     static const WCHAR tail[]=L"\\.local\\state\\teams-companion\\meetings\\";
@@ -216,7 +216,7 @@ static BOOL exists(const WCHAR *folder, const WCHAR *name)
 }
 
 /* READY: this Teams Companion saves meetings in the background. NOT_READY: it
- * still runs an older version, which would open the form instead. */
+ * is closed or still runs an older version. */
 enum companion { NO_COMPANION, NOT_READY, READY };
 static enum companion find_companion(WCHAR *folder, UINT size)
 {
@@ -224,25 +224,22 @@ static enum companion find_companion(WCHAR *folder, UINT size)
     return exists(folder,L"ready") ? READY : NOT_READY;
 }
 
-static void add_request(struct link *l, const WCHAR *folder)
+/* Teams Companion looks into the folder every second and takes the file away. */
+static BOOL save_request(const struct link *l, const WCHAR *folder, WCHAR *file, UINT size)
 {
-    WCHAR file[MAX_PATH*2], id[33];
     char text[LINK_MAX];
     GUID g;
     DWORD done;
-    if (wcslen(folder)+33>ARRAYSIZE(file) || FAILED(CoCreateGuid(&g))) return;
-    swprintf(id,33,L"%08x%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",g.Data1,g.Data2,g.Data3,g.Data4[0],g.Data4[1],
+    if (wcslen(folder)+33>size || FAILED(CoCreateGuid(&g))) return FALSE;
+    swprintf(file,size,L"%ls%08x%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x",folder,g.Data1,g.Data2,g.Data3,g.Data4[0],g.Data4[1],
         g.Data4[2],g.Data4[3],g.Data4[4],g.Data4[5],g.Data4[6],g.Data4[7]);
-    wcscpy(file,folder);
-    wcscat(file,id);
     int len=WideCharToMultiByte(CP_UTF8,0,l->text,l->len,text,sizeof text,NULL,NULL);
     HANDLE h=CreateFileW(file,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);
-    if (h==INVALID_HANDLE_VALUE) return;
+    if (h==INVALID_HANDLE_VALUE) return FALSE;
     BOOL ok=len>0 && WriteFile(h,text,len,&done,NULL) && done==(DWORD)len;
     CloseHandle(h);
-    if (!ok) { DeleteFileW(file); return; }
-    wcscat(l->text,L"#ms365=");
-    wcscat(l->text,id);
+    if (!ok) DeleteFileW(file);
+    return ok;
 }
 
 /* ------------------------------------------- the entry created by Teams */
@@ -572,7 +569,7 @@ static struct {
     ULONGLONG until, pickup;
     UINT_PTR timer;
     BOOL de, closed, stored, cancelled;
-    WCHAR request[MAX_PATH*2]; /* Teams Companion removes this file when it starts. */
+    WCHAR request[MAX_PATH*2]; /* Teams Companion takes this file away. */
 } job;
 static BOOL busy; /* Outlook can pump messages while look_for_entry calls it. */
 
@@ -717,20 +714,21 @@ static void ask_teams(void)
     }
     enum companion companion=find_companion(folder,ARRAYSIZE(folder));
     if (companion==NOT_READY) {
-        finish(L"Teams muss einmal neu gestartet werden, damit es Besprechungen für Outlook anlegen kann. Beenden Sie Teams über das Symbol in der Leiste, öffnen Sie es wieder und klicken Sie noch einmal auf den Knopf.",
-            L"Teams needs one restart before it can create meetings for Outlook. Quit Teams from its tray icon, open it again and click the button once more.");
+        finish(L"Teams ist nicht bereit. Öffnen Sie Teams. Falls es schon läuft, beenden Sie es über das Symbol in der Leiste und öffnen es wieder. Klicken Sie danach noch einmal auf den Knopf.",
+            L"Teams is not ready. Open Teams. If it is already running, quit it from its tray icon and open it again. Then click the button once more.");
         return;
     }
     release(find_entry(job.app,m,TRUE));
+    /* No link for Teams Companion: the desktop would first ask which app to use. */
     if (companion==READY) {
-        add_request(&link,folder);
-        const WCHAR *id=wcsstr(link.text,L"#ms365=");
-        /* Without the request Teams would open its form. */
-        if (!id) { finish(L"Der Auftrag an Teams konnte nicht gespeichert werden.",L"Could not save the request for Teams."); return; }
-        swprintf(job.request,ARRAYSIZE(job.request),L"%ls%ls",folder,id+7);
+        if (!save_request(&link,folder,job.request,ARRAYSIZE(job.request))) {
+            *job.request=0;
+            finish(L"Der Auftrag an Teams konnte nicht gespeichert werden.",L"Could not save the request for Teams.");
+            return;
+        }
         job.pickup=GetTickCount64()+45*1000;
     }
-    if (!open_link(link.text)) { finish(L"Teams konnte nicht geöffnet werden.",L"Could not open Teams."); return; }
+    else if (!open_link(link.text)) { finish(L"Teams konnte nicht geöffnet werden.",L"Could not open Teams."); return; }
     job.until=GetTickCount64()+(*job.request ? 3 : 10)*60*1000; /* Longer if the user has to save a form. */
     job.timer=SetTimer(NULL,0,1000,look_for_entry);
     if (!job.timer) finish(L"Der Teams-Link konnte nicht abgeholt werden.",L"Could not wait for the Teams link.");
