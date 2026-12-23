@@ -204,6 +204,9 @@ class Maintenance(unittest.TestCase):
         (self.root / "tools/outlook-redraw.exe").touch()
         ticks, log = self.root / "ticks", self.root / "launches"
         ticks.touch()
+        script = self.root / "ms365"
+        self.assertIn("read -rt 0.05 ", script.read_text())
+        script.write_text(script.read_text().replace("read -rt 0.05 ", "read -rt 0.001 "))
         env = {"WINEPREFIX": str(self.prefix / "pfx") + "/"}
         with subprocess.Popen(["sleep", "30"], env=env) as app, subprocess.Popen(["sleep", "30"], env=env) as notifier:
             # Outlook appears after far more than 60 polls. Fake sleeps keep the test short.
@@ -216,18 +219,13 @@ class Maintenance(unittest.TestCase):
             with subprocess.Popen(["./ms365", "run", "outlook"], cwd=self.root, stdin=subprocess.PIPE, text=True,
                                   env=dict(PATH=os.environ["PATH"])) as first:
                 try:
-                    for _ in range(500):
+                    for _ in range(1500):
                         if log.exists() and "redraw.exe watch" in log.read_text():
                             break
                         time.sleep(.02)
                     self.assertIn("outlook-redraw.exe watch", log.read_text())
                     self.assertIsNone(notifier.poll())
-                    # The session check runs at every tenth tick. Let it see Outlook first.
-                    seen = ticks.stat().st_size + 40
-                    for _ in range(250):
-                        if ticks.stat().st_size >= seen:
-                            break
-                        time.sleep(.02)
+                    time.sleep(1.5)  # The session check runs at every 200th tick. Let it see Outlook first.
                     app.terminate()
                     app.wait()
                     notifier.wait(timeout=5)
@@ -318,6 +316,38 @@ class Maintenance(unittest.TestCase):
             finally:
                 app.communicate("done\n", timeout=5)
 
+    def test_second_start_waits_for_the_first(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
+        locker.parent.mkdir(parents=True)
+        locker.touch()
+        log = self.root / "launches"
+        (self.root / "upstream/ms365.sh").write_text('echo "$2" >> "$R/launches"; read -r _\n')
+        self.fake("pgrep", "exit 1")
+
+        def start(app):
+            return subprocess.Popen(["./ms365", "run", app], cwd=self.root, stdin=subprocess.PIPE, text=True,
+                                    env=dict(PATH=os.environ["PATH"]))
+
+        def started(app):
+            for _ in range(250):
+                if log.exists() and app in log.read_text():
+                    return True
+                time.sleep(.02)
+
+        with start("word") as word:
+            self.assertTrue(started("word"))
+            with start("excel") as excel:
+                try:
+                    time.sleep(1)
+                    self.assertEqual(log.read_text(), "word\n")
+                    locker.chmod(0)  # Word has locked the file.
+                    self.assertTrue(started("excel"))
+                    self.assertTrue(os.access(locker, os.R_OK))
+                finally:
+                    word.communicate("done\n", timeout=5)
+                    excel.communicate("done\n", timeout=5)
+
     def test_new_session_takes_over_from_the_last_one(self):
         (self.prefix / ".ms365-classes").write_text("6-base")
         locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
@@ -352,13 +382,21 @@ class Maintenance(unittest.TestCase):
         user, log = self.prefix / "pfx/user.reg", self.root / "launches"
         key = r"HKCU\Software\Microsoft\Office\16.0\Excel\Resiliency\StartupItems"
         hive = r"[Software\\Microsoft\\Office\\16.0\\Excel\\Resiliency\\%s] 1"
+        lock = self.root / "data/.outlook-start.lock"
+        marks = (r"cmd /c reg delete HKCU\Software\Microsoft\Office\16.0\Outlook\Resiliency\StartupItems /f & "
+                 r"reg delete HKCU\Software\Microsoft\Office\Common\CrashPersistence\OUTLOOK /f")
+        saved = r"[Software\\Microsoft\\Office\\Common\\CrashPersistence\\OUTLOOK"
         for app, name, calls in (("excel", "StartupItems", [f"1 exec reg delete {key} /f", "1 run excel"]),
                                  ("excel", "DocumentRecovery\\\\1", [f"1 exec reg delete {key} /f", "1 run excel"]),
                                  ("word", "StartupItems", ["1 run word"]),
-                                 ("outlook", "StartupItems", ["0 run outlook"])):
+                                 ("outlook", "StartupItems", ["0 run outlook"]),
+                                 ("outlook", "crash", [f"0 exec {marks}", "0 run outlook"])):
             with self.subTest(app=app, name=name):
-                user.write_text(hive % name + "\n")
+                # Only value 6 means a crash. Without it, no extra Wine process may start.
+                user.write_text(saved + '\\\\424] 1\n"4"=hex:7b\n' +
+                                ('"6"=hex:1e,04,40,00\n' if name == "crash" else "") + "\n" + hive % name + "\n")
                 log.unlink(missing_ok=True)
+                lock.unlink(missing_ok=True)  # the start before may still hold it
                 subprocess.run(["./ms365", "run", app], cwd=self.root, check=True, timeout=10,
                                env=dict(PATH=os.environ["PATH"], MS365_OUTLOOK_REDRAW="0"))
                 self.assertEqual(log.read_text().splitlines(), calls)
@@ -366,11 +404,11 @@ class Maintenance(unittest.TestCase):
         self.fake("pgrep", '[ "$1" = -f ]')
         user.write_text("")
         log.unlink()
-        (self.root / "data/.outlook-start.lock").unlink()  # the start above may still hold it
+        lock.unlink()
         subprocess.run(["./ms365", "run", "outlook"], cwd=self.root, check=True, timeout=10,
                        env=dict(PATH=os.environ["PATH"], MS365_OUTLOOK_REDRAW="0"))
         self.assertEqual(log.read_text().splitlines(),
-                         [f"0 exec reg delete {key.replace('Excel', 'Outlook')} /f", "0 run outlook"])
+                         [f"0 exec {marks}", "0 run outlook"])
 
     def test_repaint_helper_starts_the_chat_helper(self):
         (self.prefix / ".ms365-classes").write_text("6-base")

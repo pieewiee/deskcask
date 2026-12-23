@@ -246,11 +246,12 @@ Use `GetObject` with the first argument omitted to attach to the running applica
 
 For an existing prepared Wine build tree, run `./setup.sh automation` to rebuild both modules. This adds the missing VBScript overload (error 445) and propagates OLE directory read errors so a failed lookup cannot keep following stale entries. The build tests directory reads with a simulated I/O failure. Restart Outlook after updating OLE32.
 
-Run `./setup.sh office-api` to rebuild three more Wine libraries from the same tree. `./setup.sh wayland` includes this step.
+Run `./setup.sh office-api` to rebuild four more Wine libraries from the same tree. `./setup.sh wayland` includes this step.
 
 - Outlook labels a button in the contact window for screen readers. Wine answered “not implemented”, so Outlook closed every new contact and every opened `.vcf` file with that error. The patched `oleacc` accepts the label. Screen readers still cannot read it through Wine.
 - Click-to-Run asks Windows whether Outlook is registered for its file types and links. Wine did not implement the question, so Office repaired itself at every Outlook start, removing and rewriting all its registrations. The patched `shell32` compares the registered types with the current defaults. A type without another choice counts as Outlook's own. Office still repairs itself if you assign one of Outlook's file types to another Windows program.
 - Wine looked for printers once, when the first program in the prefix started. A network printer that showed up later was missing until every Office app had been closed, and Outlook reported “no printers installed”. The patched `winspool.drv` looks again when an app lists its printers, at most every 10 seconds while there are none and once a minute otherwise. It also restores a printer that Wine knows but the user's own list lacks.
+- Outlook sometimes ended itself a few seconds after its start, with exception `0x1e044000`. It asks `ldap_init` for the default server with an empty name. Wine built the address from uninitialized memory then, and when that failed, it returned neither a connection nor an error. Office does not expect that. The patched `wldap32` uses `localhost`, as Wine does without a name, and reports an error code when it fails.
 
 Restart Office after updating these libraries.
 
@@ -260,7 +261,7 @@ The launcher joins a running Wine server even while Office is still starting. It
 
 After a remote desktop reconnect, Wine can still report Outlook as visible while the entire window lies outside the current monitors. Running `./ms365 run outlook` again brings the existing window and its active modal dialog back onto a monitor. The background helper also checks the mail window during its regular probes. It waits for the window and work area to stay stable for at least 1.5 seconds before moving a fully off-screen window without taking focus. Minimized windows and windows that still overlap a monitor are left alone by the background check.
 
-Office takes away all permissions of its file `ClickToRunPackageLocker` while it runs. Windows programs still get at it, but under Wine the Linux permissions count. Word, Excel and PowerPoint then stopped with `0x5` when Outlook started them for an attachment. The launcher makes the file accessible again once a second while Office runs. Attachments still open in Protected View where Office asks for it.
+Office takes away all permissions of its file `ClickToRunPackageLocker` while it runs. Windows programs still get at it, but under Wine the Linux permissions count. Word, Excel and PowerPoint then stopped with `0x5` when Outlook started them for an attachment. The launcher makes the file accessible again within a twentieth of a second while Office runs. Two apps that start at the same moment could still get in each other's way, so the launcher holds back the second one until the first has got past this file. That usually takes a few seconds, and a minute at most. Attachments still open in Protected View where Office asks for it.
 
 When Outlook exits, the repaint helper reports the Windows process exit code and how often it repaired which part of the window. The launcher adds both to `data/logs/outlook-exit.log`, with Wine's `wine client error` lines from the journal. The log contains no mail data. `0x80000101` means that Outlook was aborted, for example from the “not responding” dialog. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
 
@@ -307,12 +308,13 @@ Good to know:
 
 ### Outlook rendering
 
-Two Wine patches fix how Outlook's windows reach an X11 screen, including XWayland:
+Three Wine patches fix how Office windows reach an X11 screen, including XWayland:
 
 - Outlook draws the message list header, folder pane, calendar preview and other controls through Vulkan into hidden windows, and Wine copies the result to the visible window. Wine copied right after queuing a frame, often before the driver had delivered it. A control that draws a single frame after a restore then stayed black. `win32u-offscreen-present-wait.patch` waits up to 100 ms for the frame. If a driver never confirms frames, Wine stops waiting for that surface after a few attempts.
 - A maximized Outlook window extends 4 pixels past each screen edge and carries a window region. Wine sized the X11 window without that border but still drew with it, so the contents moved by 4 pixels, with a stale frame at the top left and a cut-off status bar. `wine-maximized-region.patch` uses the same rectangle for both.
+- Some controls, such as the Name Box next to Excel's formula bar, draw straight to the screen. After a window was resized, Wine painted its new, still white window image over them, and nothing asked them to draw again. The Name Box stayed white until the next repaint. `win32u-clip-before-shape.patch` tells Wine to leave these controls out before it first paints the new image.
 
-On an existing build, run `./setup.sh display` and restart all Office apps. New builds include both patches in `./setup.sh wayland`. The repaint helper described below handles artifacts with other causes, such as controls that Outlook itself draws black.
+On an existing build, run `./setup.sh display` and restart all Office apps. New builds include all three patches in `./setup.sh wayland`. The repaint helper described below handles artifacts with other causes, such as controls that Outlook itself draws black.
 
 Wine Direct2D compiles the same six shaders each time it creates a device. The Outlook launcher enables a process-local cache in the patched D3DCompiler 47. It checks the source bytes and compilation parameters, returns independent copies and writes nothing to disk. Run `./setup.sh test-shaders` to verify cache hits and compare device creation times. To disable reuse, fully exit Outlook and run `MS365_OUTLOOK_SHADER_CACHE=0 ./ms365 run outlook`.
 

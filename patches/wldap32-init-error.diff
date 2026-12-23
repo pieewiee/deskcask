@@ -1,0 +1,33 @@
+--- a/dlls/wldap32/init.c
++++ b/dlls/wldap32/init.c
+@@ -41,6 +41,10 @@
+     char **res, *str, *p, *q;
+     unsigned int i = 0;
+ 
++    /* Office passes an empty name for the default server. Without any name, join_hostnames()
++     * would return uninitialized memory. */
++    if (!hostnames[strspn( hostnames, " \f\n\r\t\v" )]) hostnames = "localhost";
++
+     str = strdup( hostnames );
+     if (!str) return NULL;
+ 
+@@ -198,14 +202,18 @@
+ {
+     LDAP *ld;
+     int version = WLDAP32_LDAP_VERSION3;
++    ULONG ret;
+ 
+     if (!(ld = calloc( 1, sizeof( *ld )))) return NULL;
+-    if (map_error( ldap_initialize( &CTX(ld), url ) ) == WLDAP32_LDAP_SUCCESS)
++    if (!(ret = map_error( ldap_initialize( &CTX(ld), url ) )))
+     {
+         ldap_set_option( CTX(ld), LDAP_OPT_PROTOCOL_VERSION, &version );
+         return ld;
+     }
+     free( ld );
++    /* Office ends itself if there is neither a context nor an error. */
++    WARN( "failed with %#lx\n", ret );
++    SetLastError( ret );
+     return NULL;
+ }
+ 

@@ -405,18 +405,37 @@ fi
 
 # The App-V notifier outlives the Office apps and keeps the whole Wine session open, with
 # old libraries and all launchers. End it when no app has been running for 30 seconds.
-# ponytail: checks the locked file once a second. A second app started within that second can still fail.
+# ponytail: checks the locked file 20 times a second. A second app that opens it in between can
+# still fail. Only a change in the Wine server could rule that out.
 if [[ ${1:-} == run ]]; then
-  free_locker
   launcher=$$
+  # Two apps that start together open the file at the same moment, and one of them fails. Let the
+  # next one wait until this one has locked the file and it is free again, or for 30 seconds.
+  if [[ -f $locker ]]; then
+    exec 6>>"$MS365_HOME/.app-start.lock"
+    flock -x -w 60 6 || true
+    free_locker
+    changed=$(stat -c %.9Z "$locker")
+    (
+      for _ in {1..150}; do
+        sleep 0.2
+        kill -0 "$launcher" 2>/dev/null || break
+        [[ ! -r $locker || $(stat -c %.9Z "$locker") == "$changed" ]] || break
+      done
+      exit 0
+    ) </dev/null >/dev/null 2>&1 9<&- &
+    exec 6>&-
+  fi
   (
     exec 7>>"$MS365_HOME/.session-end.lock"
     # The loop of an earlier session may be about to end. Take over from it.
     flock -x -w 60 7 || exit 0
     seen=0 idle=0 tick=0
-    while sleep 1; do
+    exec 6<> <(:)  # An empty pipe. Reading it waits without starting a process each time.
+    while :; do
+      read -rt 0.05 -u 6 || true
       free_locker
-      (( ++tick % 10 == 0 )) || continue
+      (( ++tick % 200 == 0 )) || continue
       if [[ -n $(prefix_pids '(winword|excel|powerpnt|onenote|outlook|integrator|setup)\.exe|OfficeC2RClient') ]]; then
         seen=1 idle=0
       elif [[ $seen == 0 ]]; then
@@ -434,10 +453,12 @@ fi
 # Outlook has no such documents, and the wide delete also turns add-ins on again that it disabled.
 # In an open session a new mark reaches user.reg up to 30 seconds late, so look for the whole key.
 # Outlook usually has no such key before its first crash. Do not look for it there.
+# Outlook also asks if Office has saved an exception code (value 6) from its last run.
 if [[ ${1:-} == run && ${MS365_KEEP_SAFEMODE_PROMPT:-0} == 0 ]]; then
   case ${2:-word} in word) key=Word ;; excel) key=Excel ;; powerpoint) key=PowerPoint ;; *) key= ;; esac
-  if [[ ${2:-} == outlook ]] && prefix_running && ! outlook_running; then
-    "$R/ms365" exec reg delete 'HKCU\Software\Microsoft\Office\16.0\Outlook\Resiliency\StartupItems' /f </dev/null >/dev/null 2>&1 || true
+  if [[ ${2:-} == outlook ]] && ! outlook_running && { prefix_running ||
+    [[ $(sed -n '/^\[.*\\\\CrashPersistence\\\\OUTLOOK\\\\/,/^$/p' "$MS365_PREFIX/pfx/user.reg" 2>/dev/null) == *$'\n"6"='* ]]; }; then
+    "$R/ms365" exec cmd /c 'reg delete HKCU\Software\Microsoft\Office\16.0\Outlook\Resiliency\StartupItems /f & reg delete HKCU\Software\Microsoft\Office\Common\CrashPersistence\OUTLOOK /f' </dev/null >/dev/null 2>&1 || true
   elif [[ -n $key ]]; then
     export MS365_KEEP_SAFEMODE_PROMPT=1
     if grep -aqF "Office\\\\16.0\\\\$key\\\\Resiliency" "$MS365_PREFIX/pfx/user.reg" 2>/dev/null; then

@@ -6,7 +6,7 @@
 #   ./setup.sh wayland   Build the patched Wine libraries with Podman, including winefix
 #   ./setup.sh winefix   Rebuild Wine components in a prepared build tree
 #   ./setup.sh automation  Rebuild VBScript and OLE for Outlook automation
-#   ./setup.sh office-api  Rebuild oleacc, shell32 and winspool: contacts, no repair at every start, printers
+#   ./setup.sh office-api  Rebuild oleacc, shell32, winspool and wldap32: contacts, no repair at every start, printers, no abort
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
@@ -417,10 +417,12 @@ automation() {
 
 # Calls that Wine left out or answers only once: Outlook closes a contact window without the
 # first, Office repairs itself at every start without the second, late printers need the third.
+# Without the last one Outlook sometimes ends itself at the start.
 office_api() {
   build_wine_dll oleacc propservice.c oleacc-window-annotations
   build_wine_dll shell32 assoc.c shell32-default-app-query
   build_wine_dll winspool.drv info.c winspool-late-printers
+  build_wine_dll wldap32 init.c wldap32-init-error
 }
 
 powerpoint_video() {
@@ -448,7 +450,7 @@ build_display() (
   local B lib=$R/runner/$GE/files/lib/wine/x86_64-unix img tmp='' f
   B=$(wine_build_dir)
   for f in win32u winex11; do [[ -f $lib/$f.so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }; done
-  for f in win32u-keyed-mutex-timeout win32u-offscreen-present-wait wine-maximized-region winex11-office-class; do apply_wine_patch "$R/patches/$f.patch"; done
+  for f in win32u-clip-before-shape win32u-keyed-mutex-timeout win32u-offscreen-present-wait wine-maximized-region winex11-office-class; do apply_wine_patch "$R/patches/$f.patch"; done
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
     "$img" bash -euc "make -o Makefile -j4 dlls/win32u/win32u.so dlls/winex11.drv/winex11.so > build-display.log 2>&1 || { tail -25 build-display.log; exit 1; }

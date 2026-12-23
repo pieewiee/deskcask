@@ -75,7 +75,9 @@
 !/patches/evr-powerpoint-video.diff
 !/patches/mf-renderer-deadlock.diff
 !/patches/mf-source-resume.diff
+!/patches/wldap32-init-error.diff
 !/patches/win32u-caption-drag.patch
+!/patches/win32u-clip-before-shape.patch
 !/patches/win32u-follow-desktop.patch
 !/patches/win32u-keyed-mutex-timeout.patch
 !/patches/win32u-offscreen-present-wait.patch

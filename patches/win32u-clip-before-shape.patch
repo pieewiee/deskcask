@@ -1,0 +1,21 @@
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2118,8 +2118,6 @@
+         if (ex_style & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
+         NtGdiDeleteObjectApp( region );
+     }
+-    window_surface_set_shape( surface, shape );
+-
+     if (get_window_region( hwnd, WINDOW_REGION_SURFACE, &region, &visible )) goto done;
+     if (!region) window_surface_set_clip( surface, shape );
+     else
+@@ -2129,6 +2127,9 @@
+         window_surface_set_clip( surface, region );
+         NtGdiDeleteObjectApp( region );
+     }
++    /* This flushes at once. The clip region has to be in place by then: a new surface is still white
++     * and would cover children that present on their own, and nothing asks them to draw again. */
++    window_surface_set_shape( surface, shape );
+ 
+     if (get_window_region( hwnd, WINDOW_REGION_GDI_OVER_PRODUCER, &region, &visible )) goto done;
+     if (region)
