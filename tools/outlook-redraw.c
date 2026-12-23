@@ -1,6 +1,7 @@
 /* Repair missing NetUI paints without redrawing the mail body on selection. */
 #define UNICODE
 #include <windows.h>
+#include <tlhelp32.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -392,6 +393,7 @@ static BOOL refresh_hover(HWND ui)
 }
 
 enum { HEADER, RAIL, FOLDERS, ATTACHMENT, MEETING, DRAFT, RIBBON, MAIN_RIBBON, SCROLLBAR };
+static unsigned repairs[SCROLLBAR+1];
 struct limit { HWND ui; unsigned attempts; ULONGLONG resume; };
 static struct limit limits[32];
 
@@ -439,6 +441,7 @@ static void check_pane(HWND ui, int kind)
         return;
     }
     UINT flags=RDW_INVALIDATE|RDW_ALLCHILDREN;
+    unsigned before=repaired+side_repaired+details_repaired;
     if (kind==HEADER) flags|=RDW_ERASE;
     /* Avoid erasing a valid surface while Outlook is building adjacent
      * controls. A second black sample can require a NetUI hover update. */
@@ -459,6 +462,7 @@ static void check_pane(HWND ui, int kind)
         if (kind==HEADER) repaired++;
         else side_repaired++;
     }
+    repairs[kind]+=repaired+side_repaired+details_repaired-before;
     if (kind==MEETING && ++limit->attempts<5) {
         /* Outlook can present another black frame while the calendar loads. */
         limit->resume=now+(80u<<limit->attempts);
@@ -983,11 +987,31 @@ static void restore_for_launch(HWND h)
     recover_position(h,TRUE,0);
 }
 
+static HANDLE open_outlook(void)
+{
+    PROCESSENTRY32W entry={.dwSize=sizeof entry};
+    HANDLE process=NULL, list=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (list==INVALID_HANDLE_VALUE) return NULL;
+    for (BOOL more=Process32FirstW(list,&entry);more && !process;more=Process32NextW(list,&entry))
+        if (!lstrcmpiW(entry.szExeFile,L"OUTLOOK.EXE"))
+            process=OpenProcess(SYNCHRONIZE,FALSE,entry.th32ProcessID);
+    CloseHandle(list);
+    return process;
+}
+
+/* Without a window, Outlook is still starting or already closing. Wait up to a
+ * minute to find out. Return 10 if it has ended, so that it can start again. */
 static int activate(void)
 {
+    HANDLE process=NULL;
     pending=NULL;
-    EnumWindows(find_explorer,0);
-    if (!pending) return 1;
+    for (int i=0;i<120;i++) {
+        EnumWindows(find_explorer,0);
+        if (pending) break;
+        if (!process && !(process=open_outlook())) return 10;
+        if (WaitForSingleObject(process,500)!=WAIT_TIMEOUT) return 10;
+    }
+    if (!pending) return 0;
     restore_for_launch(pending);
     HWND h=GetLastActivePopup(pending);
     if (!h || !IsWindowVisible(h) || IsWindowEnabled(pending)) h=pending;
@@ -1065,6 +1089,9 @@ int main(int argc, char **argv)
     if (GetExitCodeProcess(process, &status) && status != STILL_ACTIVE)
         printf("Outlook exit status: 0x%08lx\n", status);
     CloseHandle(process);
-    printf("Outlook redraws: %u, header redraws: %u\n", paints, repaired);
+    printf("Outlook repairs: header %u, rail %u, folders %u, attachments %u, meeting %u, draft %u, "
+           "ribbon %u, main ribbon %u, scrollbar %u, display %u\n",
+           repairs[HEADER], repairs[RAIL], repairs[FOLDERS], repairs[ATTACHMENT], repairs[MEETING], repairs[DRAFT],
+           repairs[RIBBON], repairs[MAIN_RIBBON], repairs[SCROLLBAR], paints);
     return 0;
 }

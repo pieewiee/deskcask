@@ -69,6 +69,7 @@ int main(void)
     probe_headers();
     probe_headers();
     CHECK(repaired == 2 && checked == 2);
+    CHECK(repairs[HEADER] == 2 && !repairs[RAIL] && !repairs[DRAFT]);
     CHECK(UpdateWindow(ui));
     dc = GetDC(ui);
     CHECK(!black_band(dc, 397, 97));

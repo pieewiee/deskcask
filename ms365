@@ -66,6 +66,9 @@ export MS365_SPPC_SHIM="$R/shims/sppc.dll" MS365_UIA_SHIM="$R/shims/ms365uia.dll
 export MS365_OLE32_SHIM_GE="$R/shims/ole32.dll" MS365_OLE32_SHIM_SODA="$R/shims/ole32.dll"
 export MS365_MSI_COMPONENTS="$R/upstream/msi-components.py" MS365_UI_FONTS="$R/shims/fonts"
 export MS365_HOST_DRIVERS=1 MS365_MESA=/nonexistent     # Fedora: pressure-vessel uses host drivers (Mesa)
+# Wine takes date, number and paper formats from LC_MESSAGES alone. Use the desktop's regional
+# formats, which can differ from its language. Proton drops LC_ALL.
+export LC_MESSAGES="${LC_ALL:-${LC_TIME:-${LC_MESSAGES:-${LANG:-}}}}"
 # Cache only the six repeated Direct2D device shaders in the Outlook process.
 if [[ ${1:-} == run && ${2:-} == outlook ]]; then
   export MS365_OUTLOOK_SHADER_CACHE="${MS365_OUTLOOK_SHADER_CACHE:-1}"
@@ -161,6 +164,13 @@ outlook_running() {
   outlook_pid=${pids%%$'\n'*}
   [[ -n $outlook_pid ]]
 }
+# Office takes away all permissions of this file while it runs and often leaves it that way. Under
+# Wine nothing else can open it then, so Word, Excel and PowerPoint stop with error 0x5 when
+# Outlook starts them for an attachment.
+locker=$MS365_PREFIX/pfx/drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker
+free_locker() {
+  [[ ! -f $locker || -L $locker || -r $locker ]] || chmod u+rwx,g+rwx "$locker" 2>/dev/null || true
+}
 # The first start after an update or a crash can take minutes. Wait at least
 # 30 seconds, then at most ten minutes while the launcher is still busy.
 wait_for_outlook() {
@@ -206,14 +216,18 @@ if [[ $# == 2 && $1 == run && $2 == outlook && ! -v MS365_APP_ARGS ]]; then
   mkdir -p "$MS365_HOME"
   exec 8>>"$MS365_HOME/.outlook-start.lock"
   flock -xn 8 || exit 0
+  if outlook_running && [[ -f $redraw ]]; then
+    # Reuse the current window without repeating registry or DLL setup. While there is none, the
+    # helper waits. Code 10 means that Outlook was closing and has ended. Only then start it again.
+    code=0
+    "$R/ms365" exec "$redraw" activate 8>&- || code=$?
+    [[ $code == 10 ]] || exit 0
+    for _ in {1..10}; do outlook_running || break; sleep 0.5; done
+    if outlook_running; then exit 0; fi
+  fi
   if outlook_running; then
-    # Reuse the current window without repeating registry or DLL setup.
-    if [[ -f $redraw ]]; then
-      set -- exec "$redraw" activate
-    else
-      export PROTON_VERB="${PROTON_VERB:-run}"
-      set -- exec "$o/Office16/OUTLOOK.EXE" /recycle
-    fi
+    export PROTON_VERB="${PROTON_VERB:-run}"
+    set -- exec "$o/Office16/OUTLOOK.EXE" /recycle
   else
     launcher=$$
     (
@@ -230,10 +244,12 @@ fi
 
 # A live server may be starting an app or finishing background tasks. Join it
 # without waiting for server exit or terminating anything in the prefix.
-if [[ ${1:-} == exec ]] && prefix_running; then
-  export PROTON_VERB="${PROTON_VERB:-runinprefix}"
-elif [[ ${1:-} == run ]] && prefix_running; then
+# Apps always join: another one may be starting whose server does not exist yet, and
+# Proton's default would then wait until that app has been closed.
+if [[ ${1:-} == run ]]; then
   export PROTON_VERB="${PROTON_VERB:-run}"
+elif [[ ${1:-} == exec ]] && prefix_running; then
+  export PROTON_VERB="${PROTON_VERB:-runinprefix}"
 fi
 
 # Import local COM classes when available. Keep a distinct marker for base fixes alone.
@@ -313,22 +329,38 @@ if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_CHAT:-1} == 1 && -f 
   ) </dev/null >/dev/null 2>&1 &
 fi
 
-# Wait until Proton has started Outlook before attaching the repaint helper.
+# Wait until Proton has started Outlook before attaching the repaint helper. Keep its report,
+# and Wine's own errors from the journal, which may be gone a day later.
 if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_REDRAW:-1} == 1 && -f $redraw ]]; then
   (
     if wait_for_outlook; then exec "$R/ms365" redraw watch; fi
-  ) </dev/null 2>/dev/null | grep -E '^Outlook exit status: 0x[0-9a-f]{8}\s*$' >&2 &
+  ) </dev/null 2>/dev/null | (
+    started=$EPOCHSECONDS
+    report=$(grep -E '^Outlook (exit status: 0x[0-9a-f]{8}|repairs: [a-z0-9 ,]+)\s*$' | tr -d '\r') || exit 0
+    echo "$report" >&2
+    mkdir -p "$MS365_HOME/logs"
+    {
+      date '+%F %T'
+      echo "$report"
+      journalctl --user -q -o short-iso --since "@$started" -g '^wine client error' 2>/dev/null || true
+    } >> "$MS365_HOME/logs/outlook-exit.log"
+  ) &
 fi
 
 # The App-V notifier outlives the Office apps and keeps the whole Wine session open, with
 # old libraries and all launchers. End it when no app has been running for 30 seconds.
+# ponytail: checks the locked file once a second. A second app started within that second can still fail.
 if [[ ${1:-} == run ]]; then
+  free_locker
   launcher=$$
   (
     exec 7>>"$MS365_HOME/.session-end.lock"
-    flock -xn 7 || exit 0
-    seen=0 idle=0
-    while sleep 10; do
+    # The loop of an earlier session may be about to end. Take over from it.
+    flock -x -w 60 7 || exit 0
+    seen=0 idle=0 tick=0
+    while sleep 1; do
+      free_locker
+      (( ++tick % 10 == 0 )) || continue
       if [[ -n $(prefix_pids '(winword|excel|powerpnt|onenote|outlook|integrator|setup)\.exe|OfficeC2RClient') ]]; then
         seen=1 idle=0
       elif [[ $seen == 0 ]]; then

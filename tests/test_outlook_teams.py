@@ -35,7 +35,11 @@ class Settings(unittest.TestCase):
         teams.main(self.local)
         result = self.written()
         self.assertEqual([a['account_upn'] for a in result['primary_user']['accounts']], ['work@example.invalid'])
-        self.assertTrue(result['tma_ecs_settings']['id-work']['enableMeetingAddin'])
+        flags = result['tma_ecs_settings']['id-work']
+        self.assertTrue(flags['enableMeetingAddin'])
+        self.assertTrue(flags['meetingaddinEnableNavigateMOToBrowser'])
+        self.assertTrue(flags['meetingAddinEnableWebview2MeetingOptions'])
+        self.assertNotIn('meetingAddinEnableEmbeddedMeetingOptions', flags)  # Internet Explorer
 
     def test_choice(self):
         self.add('one')

@@ -92,6 +92,7 @@ Choose two values for the install step:
 
 - `MS365_PRODUCT` must match your subscription. Use `O365HomePremRetail` for Microsoft 365 Personal and Family, `O365BusinessRetail` for Apps for business and `O365ProPlusRetail` for Apps for enterprise. The default is `O365ProPlusRetail`. `O365BusinessRetail` is accepted by the launcher but has not been tested.
 - `MS365_LANG` sets the Office language. The default is German (`de-de`).
+- Date, number and paper formats follow the regional formats of your desktop (`LC_TIME`), also if its language differs. Wine's own dialogs then use that language too. Close all Office apps after a change.
 
 Set both again if you have to repeat the install step.
 
@@ -253,11 +254,13 @@ Restart Office after updating these libraries.
 
 ### Outlook startup and exit diagnostics
 
-The launcher joins a running Wine server even while Office is still starting. It coalesces repeated plain Outlook launches until the first process exists, for at most ten minutes. Once Outlook is running, the repaint helper activates the existing window directly. About 30 seconds after the last app has closed, the launcher ends Click-to-Run's App-V notifier, which would otherwise keep the Wine session open. This avoids starting another Click-to-Run process while Office has the package locked, which can produce error `0x5-0x0`. Installations without the helper fall back to Outlook's `/recycle` switch. Files and explicit options are passed through separately. Starting another app never issues a prefix-wide stop.
+The launcher joins a running Wine server even while Office is still starting. It coalesces repeated plain Outlook launches until the first process exists, for at most ten minutes. Once Outlook is running, the repaint helper activates the existing window directly. If Outlook is just closing, the helper waits up to a minute, and the launcher starts it again once it has ended. About 30 seconds after the last app has closed, the launcher ends Click-to-Run's App-V notifier, which would otherwise keep the Wine session open. This avoids starting another Click-to-Run process while Office has the package locked, which can produce error `0x5-0x0`. Installations without the helper fall back to Outlook's `/recycle` switch. Files and explicit options are passed through separately. Starting another app never issues a prefix-wide stop.
 
 After a remote desktop reconnect, Wine can still report Outlook as visible while the entire window lies outside the current monitors. Running `./ms365 run outlook` again brings the existing window and its active modal dialog back onto a monitor. The background helper also checks the mail window during its regular probes. It waits for the window and work area to stay stable for at least 1.5 seconds before moving a fully off-screen window without taking focus. Minimized windows and windows that still overlap a monitor are left alone by the background check.
 
-The repaint helper reports the Windows process exit code when it observes Outlook exit. For desktop launches, check `journalctl --user -b -g 'Outlook exit status:'`. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
+Office takes away all permissions of its file `ClickToRunPackageLocker` while it runs. Windows programs still get at it, but under Wine the Linux permissions count. Word, Excel and PowerPoint then stopped with `0x5` when Outlook started them for an attachment. The launcher makes the file accessible again once a second while Office runs. Attachments still open in Protected View where Office asks for it.
+
+When Outlook exits, the repaint helper reports the Windows process exit code and how often it repaired which part of the window. The launcher adds both to `data/logs/outlook-exit.log`, with Wine's `wine client error` lines from the journal. The log contains no mail data. `0x80000101` means that Outlook was aborted, for example from the “not responding” dialog. A launcher exit status from systemd can describe a later shutdown of the Wine server. It does not establish why the Outlook window disappeared. If the helper is disabled or the entire prefix is terminated, the Windows exit code may be unavailable.
 
 If the log shows `XI_BadDevice` during `X_GetDeviceButtonMapping` just before an exit with code 1, an XInput device may have disappeared while Wine was reading its button map. The X11 driver patch handles that error during open, query and close, drops the stale mapping and retries on a new input event. Other X11 errors still follow Wine's normal error handling. Restart each affected app after installing the rebuilt driver.
 
@@ -297,7 +300,7 @@ Good to know:
 
 - The add-in writes the formatted invitation through Word's object model. Outlook only offers that with its VBA component, which `wine-fixes.reg` registers. Without it, the invitation is plain text.
 - Private Microsoft accounts can't create meetings with this add-in.
-- The Windows Teams app also passes on your organization's settings for the add-in. They are not read here, so the add-in uses its defaults.
+- The Windows Teams app also passes on your organization's settings for the add-in. They are not read here. The add-in uses its defaults, except for two buttons that `tools/outlook-teams.py` turns on: the meeting options and the removal of Teams from a meeting. Both appear when you open a Teams meeting that you organized. The options open in a window of Outlook, or in the browser if WebView2 is missing.
 - Run `./setup.sh teams` again after you change the account or update the runner. To get a newer add-in, delete `dl/teams-addin.msi` first.
 
 ### Outlook rendering

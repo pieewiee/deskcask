@@ -33,9 +33,17 @@ def settings(account):
     return {
         'default_teams_app': 'T21', 'version': '1.0', 'primary_user': users, 'active_users': users,
         'desktop_config': {'userOid': oid, 'userUpn': upn, 'userTid': tenant, 'isLoggedOut': False},
-        # The add-in's built-in defaults apply to everything else.
+        # The add-in's built-in defaults apply to everything else. They hide the meeting options and
+        # the button that removes Teams from a meeting. The first of these settings shows the options,
+        # in the browser if WebView2 is missing. The next three open them in a window of Outlook.
+        # Never set meetingAddinEnableEmbeddedMeetingOptions: it uses Internet Explorer.
         'tma_ecs_settings': {oid: {'enableMeetingAddin': True, 'enableSso': True,
-                                   'meetingAddinDisableAriaTelemetry': True}},
+                                   'meetingAddinDisableAriaTelemetry': True,
+                                   'meetingaddinEnableNavigateMOToBrowser': True,  # Microsoft's spelling
+                                   'meetingAddinEnableWebview2MeetingOptions': True,
+                                   'meetingAddinEnableRefactoringMeetingOptions': True,
+                                   'meetingAddinEnableAuthForEmbeddedMeetingOptions': True,
+                                   'meetingAddinEnableRemoveTeamsMeetingButton': True}},
     }
 
 

@@ -175,6 +175,12 @@ class Maintenance(unittest.TestCase):
                         time.sleep(.02)
                     self.assertIn("outlook-redraw.exe watch", log.read_text())
                     self.assertIsNone(notifier.poll())
+                    # The session check runs at every tenth tick. Let it see Outlook first.
+                    seen = ticks.stat().st_size + 40
+                    for _ in range(250):
+                        if ticks.stat().st_size >= seen:
+                            break
+                        time.sleep(.02)
                     app.terminate()
                     app.wait()
                     notifier.wait(timeout=5)
@@ -182,6 +188,127 @@ class Maintenance(unittest.TestCase):
                     app.terminate()
                     notifier.terminate()
                     first.communicate("done\n", timeout=5)
+
+    def fake(self, name, body):
+        file = self.root / "tools" / name
+        file.write_text("#!/bin/sh\n" + body + "\n")
+        file.chmod(0o755)
+
+    def test_outlook_click_while_closing(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        # The helper returns 10 once Outlook has ended. Other codes, as after a kill, start nothing.
+        (self.root / "upstream/ms365.sh").write_text(
+            'echo "$*" >> "$R/launches"\n'
+            'if [[ $* == *activate ]]; then [[ -v STAYS ]] || kill "$APP"; exit "${CODE:-10}"; fi\n')
+        (self.root / "tools/outlook-redraw.exe").touch()
+        self.fake("pgrep", 'case "$*" in -f*) exit 0;; *outlook*) echo "$APP";; esac')
+        self.fake("sleep", "exec /usr/bin/env -i /bin/sleep .02")
+        log = self.root / "launches"
+        activate = f"exec {self.root}/tools/outlook-redraw.exe activate"
+        # Start last: the new launcher keeps the start lock for a moment.
+        for options, calls in (({"STAYS": "1"}, [activate]), ({"CODE": "1"}, [activate]),
+                               ({}, [activate, "run outlook"])):
+            with self.subTest(options=options):
+                log.unlink(missing_ok=True)
+                with subprocess.Popen(["sleep", "20"], env={"WINEPREFIX": str(self.prefix / "pfx")}) as app:
+                    try:
+                        subprocess.run(["./ms365", "run", "outlook"], cwd=self.root, check=True, timeout=10,
+                                       env=dict(PATH=os.environ["PATH"], APP=str(app.pid),
+                                                MS365_OUTLOOK_REDRAW="0", **options))
+                        self.assertEqual(log.read_text().splitlines(), calls)
+                    finally:
+                        app.terminate()
+
+    def test_first_app_does_not_wait_for_others(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.root / "upstream/ms365.sh").write_text('echo "${PROTON_VERB:-default}"\n')
+        self.fake("pgrep", "exit 1")  # Another app may be starting before its server exists.
+        self.assertEqual(self.cli("run", "word"), "run")
+        self.assertEqual(self.cli("exec", "reg.exe"), "default")
+
+    def test_regional_formats(self):
+        (self.root / "upstream/ms365.sh").write_text('echo "$LC_MESSAGES"\n')
+        for env, expected in (({"LANG": "en_US.UTF-8", "LC_TIME": "de_DE.UTF-8"}, "de_DE.UTF-8"),
+                              ({"LANG": "en_US.UTF-8"}, "en_US.UTF-8"),
+                              ({"LC_ALL": "C.UTF-8", "LC_TIME": "de_DE.UTF-8"}, "C.UTF-8"), ({}, "")):
+            with self.subTest(env=env):
+                result = subprocess.check_output(["./ms365", "status"], cwd=self.root, text=True,
+                                                 stderr=subprocess.DEVNULL, env=dict(PATH=os.environ["PATH"], **env))
+                self.assertEqual(result.strip(), expected)
+
+    def test_locked_file_is_freed_while_office_runs(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
+        locker.parent.mkdir(parents=True)
+        locker.touch()
+        locker.chmod(0)
+        (self.root / "upstream/ms365.sh").write_text('[[ -r $locker ]] && echo freed; read -r _\n')
+        self.fake("pgrep", "exit 1")
+        self.fake("sleep", "exec /usr/bin/env -i /bin/sleep .02")
+        with subprocess.Popen(["./ms365", "run", "word"], cwd=self.root, stdin=subprocess.PIPE, text=True,
+                              stdout=subprocess.PIPE, env=dict(PATH=os.environ["PATH"])) as app:
+            try:
+                self.assertEqual(app.stdout.readline(), "freed\n")
+                locker.chmod(0)  # Word has locked it again.
+                for _ in range(200):
+                    if os.access(locker, os.R_OK):
+                        break
+                    time.sleep(.02)
+                self.assertEqual(locker.stat().st_mode & 0o777, 0o770)
+            finally:
+                app.communicate("done\n", timeout=5)
+
+    def test_new_session_takes_over_from_the_last_one(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
+        locker.parent.mkdir(parents=True)
+        locker.touch()
+        (self.root / "upstream/ms365.sh").write_text("echo started; read -r _\n")
+        self.fake("pgrep", "exit 1")
+        self.fake("sleep", "exec /usr/bin/env -i /bin/sleep .02")
+        lock = self.root / "data/.session-end.lock"
+        with subprocess.Popen(["flock", "-x", lock, "sh", "-c", "echo; exec sleep .5"],
+                              stdout=subprocess.PIPE) as last:
+            last.stdout.readline()
+            with subprocess.Popen(["./ms365", "run", "word"], cwd=self.root, stdin=subprocess.PIPE, text=True,
+                                  stdout=subprocess.PIPE, env=dict(PATH=os.environ["PATH"])) as app:
+                try:
+                    self.assertEqual(app.stdout.readline(), "started\n")
+                    self.assertIsNone(last.poll())
+                    locker.chmod(0)
+                    for _ in range(200):
+                        if os.access(locker, os.R_OK):
+                            break
+                        time.sleep(.02)
+                    self.assertTrue(os.access(locker, os.R_OK))
+                finally:
+                    app.communicate("done\n", timeout=5)
+
+    def test_outlook_exit_log(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.root / "tools/outlook-redraw.exe").touch()
+        (self.root / "upstream/ms365.sh").write_text(
+            'if [[ $* == *watch ]]; then printf "%s\\r\\n" "Outlook exit status: 0x80000101" '
+            '"Outlook repairs: header 2, main ribbon 0" "Subject: private"; else read -r _ || true; fi\n')
+        self.fake("journalctl", 'echo "wine client error:3dc: write: Bad file descriptor"')
+        self.fake("sleep", "exec /usr/bin/env -i /bin/sleep .02")
+        with subprocess.Popen(["sleep", "20"], env={"WINEPREFIX": str(self.prefix / "pfx")}) as app:
+            try:
+                self.fake("pgrep", f'case "$*" in -f*) exit 0;; *outlook*) echo {app.pid};; esac')
+                # A file opens without the check for a running Outlook.
+                subprocess.run(["./ms365", "run", "outlook", "a.ics"], cwd=self.root, check=True, timeout=10,
+                               env=dict(PATH=os.environ["PATH"]), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                log = self.root / "data/logs/outlook-exit.log"
+                for _ in range(200):
+                    if log.exists() and "wine client" in log.read_text():
+                        break
+                    time.sleep(.02)
+                self.assertEqual(log.read_text().splitlines()[1:], [
+                    "Outlook exit status: 0x80000101", "Outlook repairs: header 2, main ribbon 0",
+                    "wine client error:3dc: write: Bad file descriptor"])
+            finally:
+                app.terminate()
 
     def test_outlook_script_requires_running_instance(self):
         script = self.root / "example folder" / "test file.vbs"
