@@ -1,0 +1,18 @@
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1270,6 +1270,15 @@
+ 
+         if(app_id && *app_id){
+             snprintf(proton_app_class, sizeof(proton_app_class), "steam_app_%s", app_id);
++            /* ms365: an Office app that Outlook starts for an attachment inherits Outlook's id. Choose the
++             * last digit from the program, so that the taskbar shows its own icon. */
++            if (!strncmp( app_id, "36500000", 8 ) && strlen( app_id ) == 9 && process_name)
++            {
++                static const char *const names[] = {"winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe"};
++                unsigned int n;
++                for (n = 0; n < ARRAY_SIZE(names); n++)
++                    if (!strcmp( process_name, names[n] )) proton_app_class[strlen(proton_app_class) - 1] = '1' + n;
++            }
+             class_hints->res_name = proton_app_class;
+             class_hints->res_class = proton_app_class;
+         }else{

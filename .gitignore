@@ -84,6 +84,7 @@
 !/patches/wine-maximized-region.patch
 !/patches/winex11-device-mapping.patch
 !/patches/winex11-move-maximized.patch
+!/patches/winex11-office-class.patch
 !/patches/winex11-workarea-check.py
 !/patches/winex11-workarea-multimonitor.patch
 !/patches/winhttp-long-header-lines.patch

@@ -70,8 +70,9 @@ static BOOL teams_link(const char *url, BOOL call, char output[1024])
     return TRUE;
 }
 
-/* Only add missing per-user associations in the current Wine prefix. */
-static int register_chat(HKEY classes, HKEY user, BOOL remove)
+/* Only add missing associations in the current Wine prefix. Wine does not show classes of the
+ * current user under HKEY_CLASSES_ROOT, so programs only find those of the machine. */
+static int register_chat(HKEY classes, HKEY root, BOOL remove)
 {
     const char *names[] = {"ms-sfb", "sip", "im", "msteams", NULL};
     for (unsigned i=0;names[i];++i) {
@@ -86,12 +87,12 @@ static int register_chat(HKEY classes, HKEY user, BOOL remove)
             char command[256], subkey[160];
             DWORD size=sizeof command;
             snprintf(subkey,sizeof subkey,"%s\\shell\\open\\command",path);
-            if (RegGetValueA(user,subkey,NULL,RRF_RT_REG_SZ,NULL,command,&size)
+            if (RegGetValueA(root,subkey,NULL,RRF_RT_REG_SZ,NULL,command,&size)
                 || strcmp(command,cmd)) continue;
             size=sizeof command;
-            if (RegGetValueA(user,path,NULL,RRF_RT_REG_SZ,NULL,command,&size)
+            if (RegGetValueA(root,path,NULL,RRF_RT_REG_SZ,NULL,command,&size)
                 || strcmp(command,title)) continue;
-            if (RegDeleteTreeA(user,path)) return 9;
+            if (RegDeleteTreeA(root,path)) return 9;
             printf("Removed chat protocol: %s\n",name);
             continue;
         }
@@ -104,14 +105,16 @@ static int register_chat(HKEY classes, HKEY user, BOOL remove)
         }
         if (rc != ERROR_FILE_NOT_FOUND) return 6;
         DWORD disposition;
-        if (RegCreateKeyExA(user, path, 0, NULL, 0, KEY_WRITE, NULL, &key,
+        if (RegCreateKeyExA(root, path, 0, NULL, 0, KEY_WRITE, NULL, &key,
                             &disposition) != ERROR_SUCCESS) return 7;
         if (disposition != REG_CREATED_NEW_KEY) {RegCloseKey(key); continue;}
         rc = RegSetValueExA(key,NULL,0,REG_SZ,(const BYTE *)title,sizeof title);
         if (!rc) rc = RegSetValueExA(key,"URL Protocol",0,REG_SZ,(const BYTE *)"",1);
         if (!rc) rc = RegSetKeyValueA(key,"shell\\open\\command",NULL,REG_SZ,cmd,strlen(cmd)+1);
         RegCloseKey(key);
-        if (rc) { RegDeleteTreeA(user,path); return 8; }
+        if (rc) { RegDeleteTreeA(root,path); return 8; }
+        snprintf(path,sizeof path,"%s\\shell\\open\\command",name);
+        if (RegGetValueA(classes,path,NULL,RRF_RT_REG_SZ,NULL,NULL,NULL)) return 10;
         printf("Registered chat protocol: %s\n",name);
     }
     return 0;
@@ -131,8 +134,12 @@ static BOOL open_teams(const char *link)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && !strcmp(argv[1],"--register")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,FALSE);
-    if (argc == 2 && !strcmp(argv[1],"--unregister")) return register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,TRUE);
+    BOOL remove=argc == 2 && !strcmp(argv[1],"--unregister");
+    if (remove || (argc == 2 && !strcmp(argv[1],"--register"))) {
+        /* Earlier versions registered for the current user. */
+        int rc=register_chat(HKEY_CLASSES_ROOT,HKEY_CURRENT_USER,TRUE);
+        return rc ? rc : register_chat(HKEY_CLASSES_ROOT,HKEY_LOCAL_MACHINE,remove);
+    }
     if (argc == 2 && !strcmp(argv[1],"--watch")) return watch_cards();
     char link[1024];
     if (argc != 2) return 2;

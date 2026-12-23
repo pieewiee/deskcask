@@ -188,7 +188,8 @@ pdf() (
   fi
   [[ "$R" != *[,[:space:]]* && ${#R} -lt 80 ]] || { echo "Use a short checkout path without commas or spaces" >&2; exit 1; }
   old=$("$R/ms365" exec reg query "$key" /v Browsers 2>/dev/null | tr -d '\r' | sed -n 's/^ *Browsers  *REG_[^ ]*  *//p') || old=
-  if [[ -n "$old" && $old != "$cmd" ]]; then
+  # Accept an entry of this helper with an earlier path. The Office container may no longer contain that path.
+  if [[ -n "$old" && $old != */tools/outlook-pdf.py,xdg-open ]]; then
     echo "Preserving the existing Wine browser setting" >&2
     exit 1
   fi
@@ -198,7 +199,7 @@ pdf() (
     unlink "$marker" 2>/dev/null || true
   else
     # Without /f reg.exe asks before overwriting an existing value. No stdin means no overwrite.
-    [[ $old == "$cmd" ]] || "$R/ms365" exec reg add "$key" /v Browsers /t REG_SZ /d "$cmd" </dev/null
+    [[ $old == "$cmd" ]] || "$R/ms365" exec reg add "$key" /v Browsers /t REG_SZ /d "$cmd" ${old:+/f} </dev/null
     touch "$marker"
   fi
 )
@@ -447,7 +448,7 @@ build_display() (
   local B lib=$R/runner/$GE/files/lib/wine/x86_64-unix img tmp='' f
   B=$(wine_build_dir)
   for f in win32u winex11; do [[ -f $lib/$f.so.orig ]] || { echo 'Run ./setup.sh wayland first' >&2; exit 1; }; done
-  for f in win32u-keyed-mutex-timeout win32u-offscreen-present-wait wine-maximized-region; do apply_wine_patch "$R/patches/$f.patch"; done
+  for f in win32u-keyed-mutex-timeout win32u-offscreen-present-wait wine-maximized-region winex11-office-class; do apply_wine_patch "$R/patches/$f.patch"; done
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   podman run --rm --userns=keep-id --security-opt label=disable -v "$B:$B" -w "$B/obj-wine64" -e HOME="$B" -e CCACHE_DISABLE=1 \
     "$img" bash -euc "make -o Makefile -j4 dlls/win32u/win32u.so dlls/winex11.drv/winex11.so > build-display.log 2>&1 || { tail -25 build-display.log; exit 1; }
@@ -585,6 +586,10 @@ desktop() {
 4 outlook OUTLOOK Outlook application/vnd.ms-outlook;application/x-outlook-template;message/rfc822;text/calendar;text/vcard;
 5 onenote ONENOTE OneNote application/onenote;
 APPS
+  # Links use a hidden entry of their own. With %u the apps above would also get remote files as addresses.
+  printf '%s\n' '[Desktop Entry]' Type=Application 'Name=Microsoft 365 link' "Exec=$R/ms365 open-uri %u" Icon=ms365-word \
+    NoDisplay=true 'MimeType=x-scheme-handler/ms-word;x-scheme-handler/ms-excel;x-scheme-handler/ms-powerpoint;' > "$a/ms365-link.desktop"
+  for app in word excel powerpoint; do defaults+=("x-scheme-handler/ms-$app ms365-link.desktop"); done
   update-desktop-database "$a"
   if [[ ${1:-} == associations ]]; then
     for entry in "${defaults[@]}"; do

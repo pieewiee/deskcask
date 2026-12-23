@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
-"""Open selected Outlook PDF attachments in native Microsoft Edge."""
+"""Open Outlook PDF attachments in native Microsoft Edge and Teams links in the Linux Teams app."""
 import os
+import re
 import stat
 import sys
 import time
@@ -50,9 +51,23 @@ def attachment(uri, cache=CACHE):
         return None
 
 
+# Outlook's own join button sends msteams:https://teams...
+TEAMS = re.compile(r"(?:(?:https|msteams|msteams:https)://(teams\.(?:microsoft\.com|cloud\.microsoft|live\.com))|msteams:)"
+                   r"(/(?:(?:v2|lm)/)?(?:l/(?:meetup-join|meetnow-join|call|chat)|meet)/[^/].*)", re.I)
+
+
+def teams_link(uri):
+    """Return a join, call or chat link in the form for the Teams app. Other links stay with the browser."""
+    from urllib.parse import quote
+    if len(uri) > 8192:
+        return None
+    match = TEAMS.fullmatch(quote(uri, safe="%:/?#[]@!$&'()*+,;=~", errors='replace'))
+    return match and f'msteams://{(match[1] or "teams.microsoft.com").lower()}{match[2]}'
+
+
 def forward(uri):
     file = local_pdf(uri)
-    if file is not None and file.parent.parent.name == CACHE.name:
+    if teams_link(uri) or file is not None and file.parent.parent.name == CACHE.name:
         import socket
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
@@ -129,39 +144,52 @@ def snapshot(path, root):
             raise
 
 
-def launch_pdf(path):
+def report_error(message):
+    # A failed launch should be visible without including attachment names or links.
+    import subprocess
+    try:
+        subprocess.run(['/usr/bin/notify-send', 'Outlook', message], timeout=5, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def start(command, message):
     import subprocess
     import threading
+    process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL)
+    threading.Thread(target=lambda: process.wait() and report_error(message), daemon=True).start()
 
-    def report_error():
-        # A failed launch should be visible without including attachment names.
-        try:
-            subprocess.run(['/usr/bin/notify-send', 'Outlook',
-                            'Microsoft Edge could not open the PDF attachment.'],
-                           timeout=5, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
 
+def launch_teams(link):
+    """Use the desktop's default app. The portal in the Steam runtime keeps asking which app to use."""
+    import subprocess
+    try:
+        handler = subprocess.run(['/usr/bin/xdg-mime', 'query', 'default', 'x-scheme-handler/msteams'],
+                                 timeout=2, stdin=subprocess.DEVNULL, capture_output=True).stdout.strip()
+        if not handler:
+            return b'0'
+        start(['/usr/bin/xdg-open', link], 'The Teams app could not open the link.')
+    except (OSError, subprocess.TimeoutExpired):
+        return b'0'
+    return b'1'
+
+
+def launch_pdf(path):
+    import threading
+    message = 'Microsoft Edge could not open the PDF attachment.'
     copy = None
     try:
         copy = snapshot(path, runtime_folder())
         # Encode spaces, non-ASCII characters, '#' and '%' exactly once.
-        viewer = subprocess.Popen([EDGE, '--new-window', copy.as_uri()],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
+        start([EDGE, '--new-window', copy.as_uri()], message)
     except OSError:
         if copy is not None:
             copy.unlink(missing_ok=True)
             copy.parent.rmdir()
-        threading.Thread(target=report_error, daemon=True).start()
+        threading.Thread(target=report_error, args=(message,), daemon=True).start()
         return b'E'
-
-    def reap():
-        if viewer.wait():
-            report_error()
-
-    threading.Thread(target=reap, daemon=True).start()
     return b'1'
 
 
@@ -210,7 +238,11 @@ def serve(pid):
                         if uid != os.getuid():
                             continue
                         data, _, flags, _ = conn.recvmsg(16384)
-                        path = None if flags & socket.MSG_TRUNC else attachment(os.fsdecode(data))
+                        uri = '' if flags & socket.MSG_TRUNC else os.fsdecode(data)
+                        if link := teams_link(uri):
+                            conn.sendall(launch_teams(link))
+                            continue
+                        path = attachment(uri)
                         conn.sendall(launch_pdf(path) if path is not None else b'0')
                     except OSError:
                         continue

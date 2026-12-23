@@ -4,6 +4,36 @@ set -euo pipefail
 R=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 source "$R/versions.env"
 export MS365_PREFIX="$R/data/prefix"
+# Office links from the browser or Teams, such as ms-word:ofe|u|https://tenant.sharepoint.com/file.docx.
+# Return once the link is accepted. The launcher itself runs as long as the app.
+if [[ ${1:-} == open-uri ]]; then
+  [[ $# == 2 ]] || exit 2
+  args=$(python3 -I -c '
+import re, sys
+from urllib.parse import quote, unquote
+APPS = {"word": "doc|docx|docm|dot|dotx|dotm|rtf", "excel": "xls|xlsx|xlsm|xlsb|xlt|xltx|xltm|csv",
+        "powerpoint": "ppt|pptx|pptm|pps|ppsx|ppsm|pot|potx|potm"}
+link = re.fullmatch(r"ms-(word|excel|powerpoint):(ofe|ofv)(?:\||%7c)u(?:\||%7c)(https(?::|%3a).+)", sys.argv[1], re.I)
+if not link or len(sys.argv[1]) > 8192 or re.search(r"[\x00-\x1f\x7f\"\\]", sys.argv[1]):
+    sys.exit("Unsupported Office link")
+app, mode, url = link[1].lower(), link[2].lower(), link[3]
+if url[5] == "%":
+    url = unquote(url, errors="strict")
+# Some desktops hand over spaces and umlauts decoded.
+url = quote(url, safe="%:/?#[]@!$&()*+,;=~\x27")
+if not re.fullmatch(r"https://[a-z0-9-]+\.sharepoint\.com/[^?#]+\.(?:%s)(?:[?#].*)?" % APPS[app], url, re.I):
+    sys.exit("Only Office files on SharePoint are supported")
+if mode == "ofv" and app != "excel":
+    sys.exit("Only Excel can open a link for reading only")
+print("\n".join([app] + ["/r"] * (mode == "ofv") + [url]))' "$2") || {
+    # A click in the browser has no terminal. Leave out the address.
+    notify-send 'Microsoft 365' 'This Office link cannot be opened here. Open the file in the browser instead.' 2>/dev/null || true
+    exit 1
+  }
+  mapfile -t args <<< "$args"
+  setsid -f "$R/ms365" run "${args[@]}" </dev/null >/dev/null 2>&1
+  exit 0
+fi
 # Desktop entries supply a single file or no argument for a menu launch.
 # Keep the CLI's explicit "run" arguments separate from shell associations.
 if [[ ${1:-} == open ]]; then
@@ -47,7 +77,7 @@ case "${1:-help}" in
     python3 "$R/tools/manage.py" --help
     echo "Outlook: outlook-check | outlook-script path/to/script.vbs [arguments...]"
     echo "OneNote: test-text (register and test the word segmenter)"
-    echo "Office: install [fixup] | run word|excel|powerpoint|outlook|onenote [file] | status | redraw | kill"
+    echo "Office: install [fixup] | run word|excel|powerpoint|outlook|onenote [file] | open-uri link | status | redraw | kill"
     exit 0 ;;
 esac
 [[ -f "$R/upstream/ms365.sh" ]] || { echo "Run ./setup.sh all first" >&2; exit 1; }
@@ -73,20 +103,21 @@ export LC_MESSAGES="${LC_ALL:-${LC_TIME:-${LC_MESSAGES:-${LANG:-}}}}"
 if [[ ${1:-} == run && ${2:-} == outlook ]]; then
   export MS365_OUTLOOK_SHADER_CACHE="${MS365_OUTLOOK_SHADER_CACHE:-1}"
 fi
+# Outlook starts the other apps for attachments. They inherit its environment.
 # Opt in only for PowerPoint. The Wine patch checks the process and media type.
-if [[ $1 == run && ${2:-} == powerpoint ]]; then
+if [[ $1 == run && ${2:-} =~ ^(powerpoint|outlook)$ ]]; then
   export MS365_PPT_VIDEO="${MS365_PPT_VIDEO:-1}"
 fi
 # NVIDIA's driver can drop the Vulkan device while an accelerated slide show plays a
 # video. The audience then sees a frozen picture.
 ppt_stable_gpu=1
-if [[ $1 == run && ${2:-} == powerpoint ]] &&
+if [[ $1 == run && ${2:-} =~ ^(powerpoint|outlook)$ ]] &&
    grep -qsix 0x10de "${MS365_SYSFS:-/sys}"/class/drm/renderD*/device/vendor; then
   ppt_stable_gpu=0
 fi
 # Presenter View tries to monitor camera activity. Let PowerPoint find
 # the fallback after the system DLLs, without installing it in system32.
-if [[ $1 == run && ${2:-} == powerpoint && ${MS365_PPT_SENSOR_FIX:-1} == 1 &&
+if [[ $1 == run && ${2:-} =~ ^(powerpoint|outlook)$ && ${MS365_PPT_SENSOR_FIX:-1} == 1 &&
       -f $R/shims/powerpoint/mfsensorgroup.dll ]]; then
   export WINEPATH="${WINEPATH:+$WINEPATH;}Z:${R//\//\\}\\shims\\powerpoint"
 fi
@@ -130,7 +161,7 @@ excel_language_link() {
   fi
   ln -srfT -- "$source" "$link"
 }
-if [[ ${1:-} == run && ${2:-} == excel ]]; then
+if [[ ${1:-} == run && ${2:-} =~ ^(excel|outlook)$ ]]; then
   for l in "$o"/Office16/[0-9][0-9][0-9][0-9]; do
     [[ -f $l/XLLEX.DLL ]] || continue
     d="$o/vfs/ProgramFilesCommonX64/Microsoft Shared/Office16/DataModelv16/Resources/${l##*/}"
@@ -263,7 +294,7 @@ fi
 # Without all video fixes or on NVIDIA graphics, an accelerated slide show can
 # freeze while the media clock runs. Use software rendering then, unless a preference exists.
 # With the fixes, take back that setting once. Later changes belong to the user.
-if [[ $1 == run && ${2:-} == powerpoint && $MS365_PPT_VIDEO == 1 &&
+if [[ $1 == run && ${2:-} =~ ^(powerpoint|outlook)$ && $MS365_PPT_VIDEO == 1 &&
       -f $GE/files/lib/wine/x86_64-windows/evr.dll.orig &&
       -f $MS365_PREFIX/pfx/system.reg ]]; then
   key='HKCU\Software\Microsoft\Office\16.0\PowerPoint\SlideShow'

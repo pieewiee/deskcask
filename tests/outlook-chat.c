@@ -25,6 +25,12 @@ static int registry_test(void)
     if (RegGetValueA(classes,"im\\shell\\open\\command",NULL,RRF_RT_REG_SZ,NULL,value,&size)
         || strcmp(value,"changed")) goto close;
     if (RegGetValueA(classes,"ms-sfb",NULL,RRF_RT_REG_SZ,NULL,NULL,NULL)!=ERROR_FILE_NOT_FOUND) goto close;
+    /* Notice a registration that programs cannot see under the root they search. */
+    HKEY hidden;
+    if (RegCreateKeyA(test,"Other",&hidden)) goto close;
+    int unseen=register_chat(classes,hidden,FALSE);
+    RegCloseKey(hidden);
+    if (unseen!=10) goto close;
     result=0;
 close:
     RegCloseKey(classes);

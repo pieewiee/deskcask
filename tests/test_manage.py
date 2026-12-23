@@ -76,6 +76,53 @@ class Maintenance(unittest.TestCase):
             self.cli("open", "outlook", arg, fail=True)
         self.assertFalse(calls.exists())
 
+    def test_office_links(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        # The link returns at once. The launcher keeps running in the background.
+        (self.root / "upstream/ms365.sh").write_text(
+            'printf "%s\\n" "$@" > "$R/called.new"; mv "$R/called.new" "$R/called"\n')
+        notify = self.root / "tools/notify-send"
+        notify.write_text('#!/bin/sh\necho "$@" >> "$0.log"\n')
+        notify.chmod(0o755)
+        env = dict(os.environ, PATH=f"{notify.parent}:{os.environ['PATH']}")
+        calls = self.root / "called"
+
+        def click(link):
+            return subprocess.run(["./ms365", "open-uri", link], cwd=self.root, env=env,
+                                  capture_output=True, text=True, timeout=10)
+
+        site = "https://example.sharepoint.com/sites/a/Shared%20Documents/"
+        for link, expected in (
+                (f"ms-word:ofe|u|{site}x.docx", ["word", site + "x.docx"]),
+                (f"ms-excel:ofe%7Cu%7C{site}%23%C3%9C.xlsx?web=1", ["excel", site + "%23%C3%9C.xlsx?web=1"]),
+                (f"MS-Excel:ofv|u|{site}x.XLSM", ["excel", "/r", site + "x.XLSM"]),
+                ("ms-powerpoint:ofe|u|https%3A%2F%2Fexample.sharepoint.com%2Fa%2520b.pptx",
+                 ["powerpoint", "https://example.sharepoint.com/a%20b.pptx"]),
+                ("ms-word:ofe%7Cu%7Chttps://example.sharepoint.com/Übung 1.docx",
+                 ["word", "https://example.sharepoint.com/%C3%9Cbung%201.docx"])):
+            with self.subTest(link=link):
+                calls.unlink(missing_ok=True)
+                self.assertEqual(click(link).returncode, 0)
+                for _ in range(100):
+                    if calls.exists():
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(calls.read_text().splitlines(), ["run", *expected])
+        calls.unlink()
+        for link in (f"ms-word:ofv|u|{site}x.docx",  # Never open for editing instead.
+                     f"ms-word:nft|u|{site}x.dotx", f"ms-word:ofe|u|{site}x.xlsx", f"ms-word:ofe|u|{site}x.exe",
+                     "ms-word:ofe|u|http://example.sharepoint.com/x.docx", "ms-word:ofe|u|https://example.invalid/x.docx",
+                     "ms-word:ofe|u|https://example.sharepoint.com.invalid/x.docx",
+                     "ms-word:ofe|u|https://example.sharepoint.com:81/x.docx",
+                     "ms-word:ofe|u|https://a@example.sharepoint.com/x.docx",
+                     "ms-word:ofe|u|https://example.invalid/?u=.sharepoint.com/x.docx",
+                     f'ms-word:ofe|u|{site}x" /m.docx', f"ms-word:ofe|u|{site}x.docx\nrun", site + "x.docx", "/m", ""):
+            with self.subTest(link=link):
+                self.assertEqual(click(link).returncode, 1)
+        time.sleep(0.3)
+        self.assertFalse(calls.exists())
+        self.assertNotIn("sharepoint", Path(f"{notify}.log").read_text())
+
     def test_excel_language_links_survive_runtime_path_changes(self):
         root = self.prefix / "drive_c/Program Files/Microsoft Office/root"
         source = root / "Office16/1031/XLLEX.DLL"
@@ -344,6 +391,7 @@ class Maintenance(unittest.TestCase):
 
         self.assertEqual(launch("open", "powerpoint"), "1")
         self.assertEqual(launch("run", "powerpoint", MS365_PPT_VIDEO="0"), "0")
+        self.assertEqual(launch("run", "outlook"), "1")  # It starts PowerPoint for attachments.
         self.assertEqual(launch("run", "word"), "unset")
         self.assertEqual(launch("exec", "reg.exe"), "unset")
 
@@ -429,6 +477,7 @@ class Maintenance(unittest.TestCase):
         expected = existing + ";Z:" + str(dll.parent).replace("/", "\\")
         self.assertEqual(launch("run", "powerpoint"), expected)
         self.assertEqual(launch("open", "powerpoint", str(deck)), expected)
+        self.assertEqual(launch("run", "outlook"), expected)
         self.assertEqual(launch("run", "powerpoint", MS365_PPT_SENSOR_FIX="0"), existing)
         self.assertEqual(launch("run", "word"), existing)
         self.assertEqual(launch("exec", "reg.exe"), existing)

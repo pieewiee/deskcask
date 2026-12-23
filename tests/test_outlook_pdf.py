@@ -42,6 +42,7 @@ class Attachment(unittest.TestCase):
 
     def test_preserve_default_opener(self):
         with patch.object(pdf, 'SOCKET', self.root/'missing.sock'), patch.object(os, 'execlp') as launch:
+            # Teams links and attachments fall back to the runtime's opener without the helper.
             for uri in ('msteams://teams.microsoft.com/l/chat/0/0?users=a%40example.invalid',
                         'https://example.invalid/anything', self.file.as_uri()):
                 pdf.forward(uri)
@@ -69,6 +70,41 @@ class Attachment(unittest.TestCase):
                 pdf.forward(uri)
                 launch.assert_called_with('xdg-open', 'xdg-open', uri)
             sock.assert_not_called()
+
+    def test_teams_links(self):
+        join = '/l/meetup-join/19%3ameeting_x%40thread.v2/0?context=%7b%22Tid%22%3a%22y%22%7d&anon=true'
+        default = 'msteams://teams.microsoft.com'
+        for uri, expected in (
+                ('https://teams.microsoft.com' + join, default + join),
+                ('msteams:' + join, default + join),
+                ('msteams:/meet/123?p=abc', default + '/meet/123?p=abc'),
+                ('msteams:https://teams.microsoft.com/meet/123?p=abc&OR=x', default + '/meet/123?p=abc&OR=x'),
+                ('https://teams.live.com/meet/9', 'msteams://teams.live.com/meet/9'),
+                ('HTTPS://Teams.Cloud.Microsoft/l/chat/0/0?users=a%40b.invalid',
+                 'msteams://teams.cloud.microsoft/l/chat/0/0?users=a%40b.invalid'),
+                ('msteams:/l/call/0/0?x={"a b"}', default + '/l/call/0/0?x=%7B%22a%20b%22%7D')):
+            self.assertEqual(pdf.teams_link(uri), expected)
+        for uri in ('https://teams.microsoft.com/meetingOptions/?threadId=x', 'https://teams.microsoft.com/',
+                    'https://teams.microsoft.com.example.invalid' + join, 'http://teams.microsoft.com' + join,
+                    'https://user@teams.microsoft.com' + join, 'https://teams.microsoft.com:8443' + join,
+                    'https://example.invalid/?u=https://teams.microsoft.com' + join, 'msteams://example.invalid' + join,
+                    'msteams:/l/app/1', 'msteams:https://example.invalid/meet/1', '--help', '', 'msteams:/meet/' + 'x' * 9000):
+            self.assertIsNone(pdf.teams_link(uri))
+
+    def test_teams_links_use_the_desktop_default(self):
+        with patch('socket.socket') as sock, patch.object(os, 'execlp') as launch:
+            client = sock.return_value.__enter__.return_value
+            client.recv.return_value = b'1'
+            pdf.forward('msteams:/meet/1')
+            client.sendall.assert_called_once_with(b'msteams:/meet/1')
+            launch.assert_not_called()
+        with patch('subprocess.run') as query, patch('subprocess.Popen') as popen, patch('threading.Thread'):
+            query.return_value.stdout = b'\n'
+            self.assertEqual(pdf.launch_teams('msteams://teams.microsoft.com/meet/1'), b'0')
+            popen.assert_not_called()
+            query.return_value.stdout = b'teams.desktop\n'
+            self.assertEqual(pdf.launch_teams('msteams://teams.microsoft.com/meet/1'), b'1')
+            self.assertEqual(popen.call_args.args[0], ['/usr/bin/xdg-open', 'msteams://teams.microsoft.com/meet/1'])
 
     def test_edge_uses_a_private_copy_after_outlook_removes_source(self):
         with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.root)), \

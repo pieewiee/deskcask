@@ -151,6 +151,8 @@ Run `./setup.sh associations` to install the menu entries and make Microsoft 365
 
 Associations use the desktop MIME database. Files sharing a MIME type use the same application. The installer leaves PDF and `mailto:` defaults unchanged. Change individual associations in KDE System Settings under File Associations.
 
+The same command makes Microsoft 365 the default for `ms-word:`, `ms-excel:` and `ms-powerpoint:` links, which SharePoint and OneDrive use for **Open in Desktop App**. `./ms365 open-uri LINK` accepts only Word, Excel and PowerPoint files on `https://*.sharepoint.com` and returns once the link is accepted. A link for reading only works in Excel. Word and PowerPoint have no known switch for it, so the launcher refuses such a link instead of opening the file for editing.
+
 ## Everyday use
 
 ```sh
@@ -268,7 +270,7 @@ The WinHTTP patch guards reads after a connection has been released and avoids r
 
 ### Outlook contacts and Teams Companion
 
-With a Linux Teams app registered for `msteams:` links, such as Teams Companion, run `./setup.sh chat`. This builds and tests a link handler and installs it only in the Office prefix. Existing protocol associations are preserved. Restart Outlook after saving your work if it has cached the old associations.
+With a Linux Teams app registered for `msteams:` links, such as Teams Companion, run `./setup.sh chat`. This builds and tests a link handler and installs it only in the Office prefix. Existing protocol associations are preserved. After an update from an older version run it again: Wine did not show the earlier associations to Office, so **Join** in a Teams meeting opened the browser. Restart Outlook after saving your work if it has cached the old associations.
 
 The handler translates single-recipient `ms-sfb://chat?id=`, `sip:` and `im:` links into a [Teams chat link](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/deep-link-teams). It passes the selected address to the Teams app via Wine's browser bridge. It rejects message parameters and recipient lists. Opening the link does not send a message. Explicit `ms-sfb://call?id=` links open a Teams call using the selected address. No system telephone handler is changed. The `msteams:` protocol itself is forwarded to the Linux handler, including meeting links. This works when Outlook emits a link. Some native Office controls require a separate [Windows IM provider](https://learn.microsoft.com/en-us/office/client-developer/shared/integrating-im-applications-with-office).
 
@@ -338,11 +340,11 @@ Run `./ms365 redraw check` for a single inspection with repair counts or `./ms36
 
 Run `./setup.sh pdf` after the Wine build and restart Outlook. This optional setup uses the existing SDK to generate and register COM proxies for `IHandlerActivationHost` and `IHandlerInfo` in the Office prefix. Without them Outlook can fail after confirming **Open**, before launching the file handler. Setup tests a callback between two COM apartments, including propagation of a refusal. Outlook's attachment prompt stays enabled.
 
-The same command configures WineBrowser and declines to overwrite another custom browser or proxy registration. It requires a short checkout path without commas or whitespace. Run `./setup.sh undo-pdf` before moving the checkout or to remove this integration.
+The same command configures WineBrowser and declines to overwrite another custom browser or proxy registration. It requires a short checkout path without commas or whitespace. Run `./setup.sh undo-pdf` before moving the checkout or to remove this integration. If the path of your home directory changes, run `./setup.sh pdf` again. Wine otherwise skips the helper without a message.
 
 To start Outlook's attachment save dialog in your Linux home directory, run `./setup.sh outlook-home`. It verifies that the prefix maps `X:` to your home directory and sets Outlook's per-user `Options\DefaultPath`. It leaves the Wine Documents directory and other apps unchanged.
 
-Outlook PDF attachments open in a new window of the native Microsoft Edge installation (`/usr/bin/microsoft-edge-stable`). Other links continue through the runtime's `xdg-open`. The desktop's default browser and PDF association stay unchanged. This integration does not add an in-pane preview handler.
+Outlook PDF attachments open in a new window of the native Microsoft Edge installation (`/usr/bin/microsoft-edge-stable`). Links to join a Teams meeting, to a call or to a chat go to the desktop's default app for `msteams:`, without the question which app to use. The Teams app has to check them itself. Without such an app they open in the browser. Other links continue through the runtime's `xdg-open`. The desktop's default browser and PDF association stay unchanged. This integration does not add an in-pane preview handler.
 
 Outlook may delete the source file when the message closes. The same-user helper verifies the cache location, ownership, file type and PDF signature, then creates a read-only copy in a unique private directory under `$XDG_RUNTIME_DIR/ms365-outlook-pdf`. The helper removes copies older than one hour at startup and once per minute while active. If Outlook exits earlier, cleanup occurs on the next launch or when Linux removes the runtime directory. Use **Save As** for a permanent copy.
 
