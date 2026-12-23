@@ -1000,7 +1000,8 @@ static HANDLE open_outlook(void)
 }
 
 /* Without a window, Outlook is still starting or already closing. Wait up to a
- * minute to find out. Return 10 if it has ended, so that it can start again. */
+ * minute to find out. Return 10 if it has ended, so that it can start again.
+ * Return 11 if it has a window but does not respond for ten seconds. */
 static int activate(void)
 {
     HANDLE process=NULL;
@@ -1012,6 +1013,10 @@ static int activate(void)
         if (WaitForSingleObject(process,500)!=WAIT_TIMEOUT) return 10;
     }
     if (!pending) return 0;
+    DWORD_PTR result;
+    SetLastError(0);
+    if (!SendMessageTimeoutW(pending,WM_NULL,0,0,SMTO_NORMAL,10000,&result) &&
+        GetLastError()==ERROR_TIMEOUT) return 11;
     restore_for_launch(pending);
     HWND h=GetLastActivePopup(pending);
     if (!h || !IsWindowVisible(h) || IsWindowEnabled(pending)) h=pending;
@@ -1040,11 +1045,25 @@ int main(int argc, char **argv)
     HANDLE mutex = CreateMutexW(NULL, FALSE, L"Local\\MS365OutlookRedraw");
     if (!mutex) return 3;
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
-    for (int i = 0; i < 80 && !target; i++) {
-        EnumWindows(find_window, FALSE);
-        if (!target) Sleep(500);
+    /* A question about safe mode or a sign-in can hold back the main window for minutes. */
+    for (int i = 0; EnumWindows(find_window, FALSE), !target; i++) {
+        if (i >= 80) {
+            HANDLE running = open_outlook();
+            if (!running) return 4;
+            CloseHandle(running);
+        }
+        Sleep(500);
     }
-    if (!target) return 4;
+    /* A launch of its own would take another container while Outlook is loading. */
+    if (GetEnvironmentVariableW(L"MS365_START_CHAT", NULL, 0)) {
+        WCHAR command[] = L"C:\\windows\\system32\\ms365-chat.exe --watch";
+        STARTUPINFOW info = {.cb = sizeof info};
+        PROCESS_INFORMATION chat;
+        if (CreateProcessW(NULL, command, NULL, NULL, FALSE, 0, NULL, NULL, &info, &chat)) {
+            CloseHandle(chat.hThread);
+            CloseHandle(chat.hProcess);
+        }
+    }
     HANDLE process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, target);
     if (!process) return 5;
     const DWORD events[] = {EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_SHOW, EVENT_OBJECT_HIDE};

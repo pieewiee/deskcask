@@ -252,6 +252,25 @@ if [[ $# == 2 && $1 == run && $2 == outlook && ! -v MS365_APP_ARGS ]]; then
     # helper waits. Code 10 means that Outlook was closing and has ended. Only then start it again.
     code=0
     "$R/ms365" exec "$redraw" activate 8>&- || code=$?
+    # Code 11: Outlook does not respond. It may recover, so leave the decision to the user. This start
+    # blocks others, so the question closes after a minute. Check again before ending anything.
+    if [[ $code == 11 ]]; then
+      hung=$outlook_pid answer=0
+      mkdir -p "$MS365_HOME/logs"
+      date '+%F %T Outlook did not respond' >> "$MS365_HOME/logs/outlook-exit.log"
+      timeout 60 kdialog --title 'Microsoft Outlook' --yes-label 'Wait' --no-label 'End and restart' --warningyesno \
+        'Outlook is not responding. If you end it now, unsaved changes are lost.' 8>&- 9<&- 2>/dev/null || answer=$?
+      if [[ $answer == 127 ]]; then
+        notify-send 'Microsoft Outlook' 'Outlook is not responding. ./ms365 kill ends all Office apps.' 2>/dev/null || true
+      fi
+      [[ $answer == 1 ]] || exit 0
+      code=0
+      "$R/ms365" exec "$redraw" activate 8>&- || code=$?
+      if [[ $code == 11 ]] && outlook_running && [[ $outlook_pid == "$hung" ]]; then
+        kill -KILL "$hung" 2>/dev/null || true
+        code=10
+      fi
+    fi
     [[ $code == 10 ]] || exit 0
     for _ in {1..10}; do outlook_running || break; sleep 0.5; done
     if outlook_running; then exit 0; fi
@@ -353,11 +372,17 @@ if [[ ${1:-} == run && ${2:-} == outlook && -f $MS365_PREFIX/.ms365-pdf && -x $R
 fi
 
 # Only installed by the optional Teams Companion setup. The helper exits with Outlook.
+# The repaint helper below starts it, which saves a container while Outlook is loading.
+# One built before its source changed may not know how.
 chat="$MS365_PREFIX/pfx/drive_c/windows/system32/ms365-chat.exe"
 if [[ ${1:-} == run && ${2:-} == outlook && ${MS365_OUTLOOK_CHAT:-1} == 1 && -f $chat && -f $MS365_PREFIX/.ms365-chat ]]; then
-  (
-    if wait_for_outlook; then exec "$R/ms365" exec "$chat" --watch; fi
-  ) </dev/null >/dev/null 2>&1 &
+  if [[ ${MS365_OUTLOOK_REDRAW:-1} == 1 && $redraw -nt $R/tools/outlook-redraw.c ]]; then
+    export MS365_START_CHAT=1
+  else
+    (
+      if wait_for_outlook; then exec "$R/ms365" exec "$chat" --watch; fi
+    ) </dev/null >/dev/null 2>&1 &
+  fi
 fi
 
 # Wait until Proton has started Outlook before attaching the repaint helper. Keep its report,
@@ -402,6 +427,23 @@ if [[ ${1:-} == run ]]; then
       fi
     done
   ) </dev/null >/dev/null 2>&1 9<&- &
+fi
+
+# After a crash, upstream deletes the whole Resiliency key against the question about safe mode.
+# It also holds the list of documents to recover. Delete only the marks of a failed start.
+# Outlook has no such documents, and the wide delete also turns add-ins on again that it disabled.
+# In an open session a new mark reaches user.reg up to 30 seconds late, so look for the whole key.
+# Outlook usually has no such key before its first crash. Do not look for it there.
+if [[ ${1:-} == run && ${MS365_KEEP_SAFEMODE_PROMPT:-0} == 0 ]]; then
+  case ${2:-word} in word) key=Word ;; excel) key=Excel ;; powerpoint) key=PowerPoint ;; *) key= ;; esac
+  if [[ ${2:-} == outlook ]] && prefix_running && ! outlook_running; then
+    "$R/ms365" exec reg delete 'HKCU\Software\Microsoft\Office\16.0\Outlook\Resiliency\StartupItems' /f </dev/null >/dev/null 2>&1 || true
+  elif [[ -n $key ]]; then
+    export MS365_KEEP_SAFEMODE_PROMPT=1
+    if grep -aqF "Office\\\\16.0\\\\$key\\\\Resiliency" "$MS365_PREFIX/pfx/user.reg" 2>/dev/null; then
+      "$R/ms365" exec reg delete "HKCU\\Software\\Microsoft\\Office\\16.0\\$key\\Resiliency\\StartupItems" /f </dev/null >/dev/null 2>&1 || true
+    fi
+  fi
 fi
 
 # Under Wine the progress window and the App-V notifier stay open after a finished

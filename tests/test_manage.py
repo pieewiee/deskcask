@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class Maintenance(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         for name in ("tools/manage.py", "ms365", "versions.env", ".gitignore", "setup.sh"):
@@ -160,7 +160,7 @@ class Maintenance(unittest.TestCase):
         pgrep.chmod(0o755)
         log = self.root / "launches"
         cmd = ["./ms365", "run", "outlook"]
-        env = dict(PATH=os.environ["PATH"], HOLD_START="1")
+        env = dict(PATH=os.environ["PATH"], HOLD_START="1", MS365_KEEP_SAFEMODE_PROMPT="1")
         with subprocess.Popen(cmd, cwd=self.root, env=env, stdin=subprocess.PIPE, text=True) as first:
             try:
                 for _ in range(150):
@@ -172,7 +172,7 @@ class Maintenance(unittest.TestCase):
                 self.assertEqual(log.read_text().splitlines(), ["run run outlook"])
                 self.cli("run", "outlook", "appointment.ics")
                 self.cli("run", "word")
-                self.assertEqual(log.read_text().splitlines()[1:],
+                self.assertEqual([line for line in log.read_text().splitlines()[1:] if " reg delete " not in line],
                                  ["run run outlook appointment.ics", "run run word"])
             finally:
                 first.communicate("done\n", timeout=5)
@@ -246,23 +246,36 @@ class Maintenance(unittest.TestCase):
         # The helper returns 10 once Outlook has ended. Other codes, as after a kill, start nothing.
         (self.root / "upstream/ms365.sh").write_text(
             'echo "$*" >> "$R/launches"\n'
-            'if [[ $* == *activate ]]; then [[ -v STAYS ]] || kill "$APP"; exit "${CODE:-10}"; fi\n')
+            'if [[ $* == *activate ]]; then [[ -v STAYS ]] || kill "$APP"; [[ -v AGAIN && -e $ASKED ]] && exit "$AGAIN"; exit "${CODE:-10}"; fi\n')
         (self.root / "tools/outlook-redraw.exe").touch()
         self.fake("pgrep", 'case "$*" in -f*) exit 0;; *outlook*) echo "$APP";; esac')
         self.fake("sleep", "exec /usr/bin/env -i /bin/sleep .02")
         log = self.root / "launches"
         activate = f"exec {self.root}/tools/outlook-redraw.exe activate"
-        # Start last: the new launcher keeps the start lock for a moment.
+        # Code 11 means that it does not respond. Only the user's answer ends it, and only if it still hangs.
+        self.fake("kdialog", 'echo > "$ASKED"; exit "$ANSWER"')
+        self.fake("notify-send", "exit 0")
         for options, calls in (({"STAYS": "1"}, [activate]), ({"CODE": "1"}, [activate]),
+                               ({"STAYS": "1", "CODE": "11", "ANSWER": "0"}, [activate]),
+                               ({"STAYS": "1", "CODE": "11", "ANSWER": "2"}, [activate]),
+                               ({"STAYS": "1", "CODE": "11", "ANSWER": "127"}, [activate]),
+                               ({"STAYS": "1", "CODE": "11", "ANSWER": "1", "AGAIN": "0"}, [activate, activate]),
+                               ({"STAYS": "1", "CODE": "11", "ANSWER": "1"}, [activate, activate, "run outlook"]),
                                ({}, [activate, "run outlook"])):
             with self.subTest(options=options):
                 log.unlink(missing_ok=True)
+                # The launcher of the previous case keeps its start lock for a moment.
+                (self.root / "data/.outlook-start.lock").unlink(missing_ok=True)
+                (self.root / "asked").unlink(missing_ok=True)
                 with subprocess.Popen(["sleep", "20"], env={"WINEPREFIX": str(self.prefix / "pfx")}) as app:
                     try:
                         subprocess.run(["./ms365", "run", "outlook"], cwd=self.root, check=True, timeout=10,
-                                       env=dict(PATH=os.environ["PATH"], APP=str(app.pid),
+                                       env=dict(PATH=os.environ["PATH"], MS365_KEEP_SAFEMODE_PROMPT="1",
+                                                APP=str(app.pid), ASKED=str(self.root / "asked"),
                                                 MS365_OUTLOOK_REDRAW="0", **options))
                         self.assertEqual(log.read_text().splitlines(), calls)
+                        if "ANSWER" in options:
+                            self.assertEqual(app.poll() is None, calls[-1] != "run outlook")
                     finally:
                         app.terminate()
 
@@ -330,6 +343,69 @@ class Maintenance(unittest.TestCase):
                     self.assertTrue(os.access(locker, os.R_OK))
                 finally:
                     app.communicate("done\n", timeout=5)
+
+    def test_document_recovery_survives_a_start(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.root / "upstream/ms365.sh").write_text(
+            'echo "${MS365_KEEP_SAFEMODE_PROMPT:-0} $*" >> "$R/launches"\n')
+        self.fake("pgrep", "exit 1")
+        user, log = self.prefix / "pfx/user.reg", self.root / "launches"
+        key = r"HKCU\Software\Microsoft\Office\16.0\Excel\Resiliency\StartupItems"
+        hive = r"[Software\\Microsoft\\Office\\16.0\\Excel\\Resiliency\\%s] 1"
+        for app, name, calls in (("excel", "StartupItems", [f"1 exec reg delete {key} /f", "1 run excel"]),
+                                 ("excel", "DocumentRecovery\\\\1", [f"1 exec reg delete {key} /f", "1 run excel"]),
+                                 ("word", "StartupItems", ["1 run word"]),
+                                 ("outlook", "StartupItems", ["0 run outlook"])):
+            with self.subTest(app=app, name=name):
+                user.write_text(hive % name + "\n")
+                log.unlink(missing_ok=True)
+                subprocess.run(["./ms365", "run", app], cwd=self.root, check=True, timeout=10,
+                               env=dict(PATH=os.environ["PATH"], MS365_OUTLOOK_REDRAW="0"))
+                self.assertEqual(log.read_text().splitlines(), calls)
+        # Right after a crash the session is still open, and the mark is not in user.reg yet.
+        self.fake("pgrep", '[ "$1" = -f ]')
+        user.write_text("")
+        log.unlink()
+        (self.root / "data/.outlook-start.lock").unlink()  # the start above may still hold it
+        subprocess.run(["./ms365", "run", "outlook"], cwd=self.root, check=True, timeout=10,
+                       env=dict(PATH=os.environ["PATH"], MS365_OUTLOOK_REDRAW="0"))
+        self.assertEqual(log.read_text().splitlines(),
+                         [f"0 exec reg delete {key.replace('Excel', 'Outlook')} /f", "0 run outlook"])
+
+    def test_repaint_helper_starts_the_chat_helper(self):
+        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-chat").touch()
+        (self.root / "tools/outlook-redraw.exe").touch()
+        chat = self.prefix / "pfx/drive_c/windows/system32/ms365-chat.exe"
+        chat.parent.mkdir(parents=True, exist_ok=True)
+        chat.touch()
+        (self.root / "upstream/ms365.sh").write_text(
+            'echo "${MS365_START_CHAT:-0} ${*##*/}" >> "$R/launches"\n'
+            '[[ $1 == exec ]] || for _ in {1..400}; do ! grep -q " exec " "$R/launches" || break; sleep 1; done\n')
+        self.fake("sleep", "exec /usr/bin/env -i /bin/sleep .02")
+        source = self.root / "tools/outlook-redraw.c"
+        log = self.root / "launches"
+        with subprocess.Popen(["sleep", "20"], env={"WINEPREFIX": str(self.prefix / "pfx")}) as app:
+            try:
+                self.fake("pgrep", f'case "$*" in -f*) exit 0;; *outlook*) echo {app.pid};; esac')
+                for options, helper in (({}, "1 exec outlook-redraw.exe watch"),
+                                        ({"MS365_OUTLOOK_REDRAW": "0"}, "0 exec ms365-chat.exe --watch"),
+                                        ({"MS365_OUTLOOK_CHAT": "0"}, "0 exec outlook-redraw.exe watch"),
+                                        ({"OLD": "1"}, "0 exec")):
+                    with self.subTest(options=options):
+                        if "OLD" in options:  # A helper older than its source may not start the other one.
+                            source.touch()
+                            os.utime(self.root / "tools/outlook-redraw.exe", (1, 1))
+                        log.unlink(missing_ok=True)
+                        subprocess.run(["./ms365", "run", "outlook", "a.ics"], cwd=self.root, check=True, timeout=10,
+                                       env=dict(PATH=os.environ["PATH"], MS365_KEEP_SAFEMODE_PROMPT="1", **options))
+                        found = [x for x in log.read_text().splitlines() if " exec " in x]
+                        if "OLD" in options:  # The first of two launches ends the fake one.
+                            self.assertTrue(found and all(x.startswith(helper) for x in found), found)
+                        else:
+                            self.assertEqual(found, [helper])
+            finally:
+                app.terminate()
 
     def test_outlook_exit_log(self):
         (self.prefix / ".ms365-classes").write_text("6-base")
