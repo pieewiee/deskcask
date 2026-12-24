@@ -12,7 +12,7 @@ Do not submit product keys, ways around activation, Office files, registry expor
 
 This runs offline shell, layout and maintenance tests with disposable data. It needs neither Office nor Wine. GitHub runs it for pull requests together with further checks from `.github/workflows/ci.yml`.
 
-Test changes to Wine or to a helper with Office as well. Use a separate checkout with its own prefix, see "Test an upgrade" in the [README](README.md#test-an-upgrade). The other `test-` commands in `./setup.sh` and `./ms365` cover single components. Most of them need an installed prefix. Say in the pull request what you tested, on which desktop and graphics card, and what you did not test.
+Test changes to Wine or to a helper with Office as well. Use a separate checkout with its own prefix, see [Test an upgrade](docs/maintenance.md#test-an-upgrade). The other `test-` commands in `./setup.sh` and `./ms365` cover single components. Most of them need an installed prefix. Say in the pull request what you tested, on which desktop and graphics card, and what you did not test.
 
 ## Patches
 
