@@ -151,3 +151,49 @@
 +  if (FAILED(hr)) return hr;
  
    if ( entryToDeleteRef == DIRENTRY_NULL )
+@@ -2874,4 +2869,21 @@
+ }
+ 
++/* The new sectors of a chain are read before they are written. Office never returns
++ * from a read of bytes that only SetSize added to its ILockBytes. */
++static void StorageImpl_Grow(StorageImpl *This, ULARGE_INTEGER from, ULARGE_INTEGER to)
++{
++  static const BYTE zeros[MAX_BIG_BLOCK_SIZE];
++  ULONG count, written;
++
++  ILockBytes_SetSize(This->lockBytes, to);
++
++  for (; from.QuadPart < to.QuadPart; from.QuadPart += count)
++  {
++    count = min(sizeof(zeros), to.QuadPart - from.QuadPart);
++    if (FAILED(StorageImpl_WriteAt(This, from, zeros, count, &written)))
++      return;
++  }
++}
++
+ /******************************************************************************
+  *      StorageImpl_LoadFileHeader
+@@ -4262,5 +4274,5 @@
+ 
+   if (neededSize.QuadPart > statstg.cbSize.QuadPart)
+-    ILockBytes_SetSize(This->lockBytes, neededSize);
++    StorageImpl_Grow(This, statstg.cbSize, neededSize);
+ 
+   This->prevFreeBlock = freeBlock;
+@@ -4592,5 +4604,5 @@
+   if (create)
+   {
+-    ULARGE_INTEGER size;
++    ULARGE_INTEGER size, offset;
+     BYTE bigBlockBuffer[MAX_BIG_BLOCK_SIZE];
+ 
+@@ -4627,7 +4639,8 @@
+      * Add one block for the big block depot and one block for the directory table
+      */
++    offset.QuadPart = HEADER_SIZE;
+     size.HighPart = 0;
+     size.LowPart  = This->bigBlockSize * 3;
+-    ILockBytes_SetSize(This->lockBytes, size);
++    StorageImpl_Grow(This, offset, size);
+ 
+     /*

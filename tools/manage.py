@@ -43,7 +43,7 @@ def doctor():
     for item in (f"runner/{v['GE']}/proton", "runner/umu/umu-run", "runner/zig/zig",
                  f"runner/{v['GE']}/protonfixes/files/bin/winetricks",
                  "shims/d2d1.dll", "shims/ole32.dll", "shims/sppc.dll", "shims/ms365uia.dll",
-                 "shims/ms365text.dll", "tools/word-segmenter-test.exe",
+                 "shims/ms365text.dll", "tools/word-segmenter-test.exe", "shims/ms365toast.dll",
                  "shims/powerpoint/mfsensorgroup.dll",
                  "tools/outlook-redraw.exe", "data/prefix/pfx/system.reg"):
         if not (ROOT / item).is_file():
@@ -56,8 +56,8 @@ def doctor():
     if not all((wine / f"x86_64-unix/{name}.so.orig").is_file() for name in ("win32u", "winex11")):
         problems.append("Patched Wine libraries missing. Run ./setup.sh wayland")
     d2d = wine / "x86_64-windows/d2d1.dll"
-    if not d2d.is_file() or not d2d.with_suffix(".dll.orig").is_file():
-        print("OneNote Direct2D fix missing. Run ./setup.sh onenote after preparing Wine.")
+    if not d2d.is_file() or not (ROOT / "runner" / v["GE"] / ".ms365-d2d1-effects").is_file():
+        print("Direct2D fix for OneNote and PowerPoint missing. Run ./setup.sh onenote after preparing Wine.")
     elif not (wine / "x86_64-unix/winewayland.so.orig").is_file():
         print("OneNote needs the patched Wayland driver. Run ./setup.sh wayland.")
     else:

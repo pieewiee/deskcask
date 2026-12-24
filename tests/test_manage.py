@@ -33,7 +33,7 @@ class Maintenance(unittest.TestCase):
         return result.stdout.strip()
 
     def test_installed_suite_follows_prefix(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('echo "${MS365_PRODUCT:-default}"\n')
 
         def product(*args, **env):
@@ -50,8 +50,21 @@ class Maintenance(unittest.TestCase):
         self.reg.write_text(f'[{key}\\\\Configuration] 123\n"ProductReleaseIds"="O365ProPlusRetail"\n')
         self.assertEqual(product("status"), "O365ProPlusRetail")
 
+    def test_powerpoint_gets_the_patched_direct2d(self):
+        (self.root / "upstream/ms365.sh").write_text('echo "$@" >> "$R/called"\n')
+        (self.root / "wine-fixes.reg").touch()
+        name = next(line[3:] for line in (self.root / "versions.env").read_text().splitlines() if line.startswith("GE="))
+        runner = self.root / "runner" / name
+        for marker in False, True:
+            if marker:
+                runner.mkdir(parents=True, exist_ok=True)
+                (runner / ".ms365-d2d1-effects").touch()
+            self.cli("run", "word")
+            self.assertEqual((self.prefix / ".ms365-classes").read_text(), "8-base-d2d1\n" if marker else "8-base\n")
+            self.assertEqual("powerpnt.exe" in (self.root / "called").read_text(), marker)
+
     def test_desktop_file_arguments(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('printf "%s\\n" "$@" > "$R/called"\n')
         calls = self.root / "called"
         for app, ext, switches in (
@@ -77,7 +90,7 @@ class Maintenance(unittest.TestCase):
         self.assertFalse(calls.exists())
 
     def test_office_links(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         # The link returns at once. The launcher keeps running in the background.
         (self.root / "upstream/ms365.sh").write_text(
             'printf "%s\\n" "$@" > "$R/called.new"; mv "$R/called.new" "$R/called"\n')
@@ -148,7 +161,7 @@ class Maintenance(unittest.TestCase):
         self.assertTrue(model.samefile(source))
 
     def test_outlook_reuse_and_start_race(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text(
             'echo "${PROTON_VERB:-default} $*" >> "$R/launches"\n'
             'if [[ -v HOLD_START ]]; then read -r _; fi\n')
@@ -199,7 +212,7 @@ class Maintenance(unittest.TestCase):
                     app.terminate()
 
     def test_slow_outlook_start_and_session_end(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$*" >> "$R/launches"\nread -r _\n')
         (self.root / "tools/outlook-redraw.exe").touch()
         ticks, log = self.root / "ticks", self.root / "launches"
@@ -240,7 +253,7 @@ class Maintenance(unittest.TestCase):
         file.chmod(0o755)
 
     def test_outlook_click_while_closing(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         # The helper returns 10 once Outlook has ended. Other codes, as after a kill, start nothing.
         (self.root / "upstream/ms365.sh").write_text(
             'echo "$*" >> "$R/launches"\n'
@@ -278,7 +291,7 @@ class Maintenance(unittest.TestCase):
                         app.terminate()
 
     def test_first_app_does_not_wait_for_others(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('echo "${PROTON_VERB:-default}"\n')
         self.fake("pgrep", "exit 1")  # Another app may be starting before its server exists.
         self.assertEqual(self.cli("run", "word"), "run")
@@ -295,7 +308,7 @@ class Maintenance(unittest.TestCase):
                 self.assertEqual(result.strip(), expected)
 
     def test_locked_file_is_freed_while_office_runs(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
         locker.parent.mkdir(parents=True)
         locker.touch()
@@ -317,7 +330,7 @@ class Maintenance(unittest.TestCase):
                 app.communicate("done\n", timeout=5)
 
     def test_second_start_waits_for_the_first(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
         locker.parent.mkdir(parents=True)
         locker.touch()
@@ -349,7 +362,7 @@ class Maintenance(unittest.TestCase):
                     excel.communicate("done\n", timeout=5)
 
     def test_new_session_takes_over_from_the_last_one(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         locker = self.prefix / "drive_c/ProgramData/Microsoft/Office/ClickToRunPackageLocker"
         locker.parent.mkdir(parents=True)
         locker.touch()
@@ -375,7 +388,7 @@ class Maintenance(unittest.TestCase):
                     app.communicate("done\n", timeout=5)
 
     def test_document_recovery_survives_a_start(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text(
             'echo "${MS365_KEEP_SAFEMODE_PROMPT:-0} $*" >> "$R/launches"\n')
         self.fake("pgrep", "exit 1")
@@ -411,7 +424,7 @@ class Maintenance(unittest.TestCase):
                          [f"0 exec {marks}", "0 run outlook"])
 
     def test_repaint_helper_starts_the_chat_helper(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.prefix / ".ms365-chat").touch()
         (self.root / "tools/outlook-redraw.exe").touch()
         chat = self.prefix / "pfx/drive_c/windows/system32/ms365-chat.exe"
@@ -446,7 +459,7 @@ class Maintenance(unittest.TestCase):
                 app.terminate()
 
     def test_outlook_exit_log(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "tools/outlook-redraw.exe").touch()
         (self.root / "upstream/ms365.sh").write_text(
             'if [[ $* == *watch ]]; then printf "%s\\r\\n" "Outlook exit status: 0x80000101" '
@@ -496,7 +509,7 @@ class Maintenance(unittest.TestCase):
                 app.terminate()
 
     def test_powerpoint_video_scope(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('echo "${MS365_PPT_VIDEO:-unset}"\n')
 
         def launch(*args, **options):
@@ -519,7 +532,7 @@ class Maintenance(unittest.TestCase):
         return str(self.root / "sys")
 
     def test_powerpoint_slideshow_default(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         ge = subprocess.check_output(["bash", "-c", 'source versions.env; echo "$GE"'],
                                      cwd=self.root, text=True).strip()
         backup = self.root / "runner" / ge / "files/lib/wine/x86_64-windows/evr.dll.orig"
@@ -573,7 +586,7 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(marker.read_text(), "accelerated\n")
 
     def test_powerpoint_sensor_search_path(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$WINEPATH"\n')
         dll = self.root / "shims/powerpoint/mfsensorgroup.dll"
         deck = self.root / "Slide show.ppsx"
@@ -598,7 +611,7 @@ class Maintenance(unittest.TestCase):
 
     def test_onenote_graphics_scope(self):
         # A fake upstream records the launcher environment without starting Wine.
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text(
             'echo "$MS365_WAYLAND ${WINEDLLOVERRIDES:-default}"\n')
         pgrep = self.root / "tools/pgrep"
@@ -627,7 +640,7 @@ class Maintenance(unittest.TestCase):
         self.assertEqual(launch(WINEDLLOVERRIDES="custom=n"), "1 custom=n;d2d1=b")
 
     def test_onenote_text_install(self):
-        (self.prefix / ".ms365-classes").write_text("6-base")
+        (self.prefix / ".ms365-classes").write_text("8-base")
         (self.root / "upstream/ms365.sh").write_text('echo "$@" >> "$R/calls"\n')
         pgrep = self.root / "tools/pgrep"
         pgrep.write_text("#!/bin/sh\nexit 1\n")

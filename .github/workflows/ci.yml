@@ -40,7 +40,7 @@ jobs:
             '\.(exe|dll|ocx|sys|drv|cpl|tlb|olb|msi|msp|cab|pdb|lib|dat|xrm-ms|pst|ost|nst|oab|msg|eml|oft|doc[xm]?|xls[xmb]?|pp[ts][xm]?|one|zip|7z)$' || true)"
           reject 'Registry export' "$(git grep -lIE '^(Windows Registry Editor|REGEDIT4|WINE REGISTRY)' -- ':!wine-fixes.reg' ':!.github/workflows/ci.yml' || true)"
           # Everything is text, apart from pictures for the documentation. This also catches UTF-16 exports.
-          reject 'Binary content' "$(git ls-files --eol | grep -E '^i/-text' | grep -vE '\.png$' || true)"
+          reject 'Binary content' "$(git ls-files --eol | grep -E '^i/-text' | grep -vE '\.(png|jpg)$' || true)"
           exit "$bad"
 
       - name: Shell syntax and shellcheck
@@ -80,6 +80,7 @@ jobs:
           ./setup.sh redraw
           ./setup.sh powerpoint
           ./setup.sh text
+          ./setup.sh toast
 
       - name: Compile the remaining helpers and Windows tests
         run: |
@@ -89,6 +90,8 @@ jobs:
             flags=()
             case $src in
               tools/powerpoint-sensor.c) continue ;;  # A DLL, built above
+              tools/toast-proxy.c) continue ;;        # Part of a DLL, built above
+              tools/office-drag.c) continue ;;        # Part of a DLL, compiled below
               tests/outlook-storage.c) continue ;;    # Runs on Linux in the patches job
               tests/powerpoint-video.c) flags=(-municode -lmf -lmfplat -lmfuuid) ;;
             esac
@@ -108,6 +111,7 @@ jobs:
           patch --batch --fuzz=0 "$out/shim.c" < patches/shim-passive-instance.diff
           patch --batch --fuzz=0 "$out/shim.c" < patches/shim-teams-addin.diff
           "${cc[@]}" -c -o "$out/shim.o" "$out/shim.c"
+          "${cc[@]}" -c -o "$out/drag.o" tools/office-drag.c
 
   patches:
     runs-on: ubuntu-24.04
@@ -135,7 +139,7 @@ jobs:
           wine=shims/build/wayland/work/proton-ge-custom/wine
           for diff in patches/*.diff; do
             case ${diff##*/} in
-              shim-*.diff|d2d1-onenote.diff) continue ;;  # Other sources
+              shim-*.diff|d2d1-*.diff) continue ;;  # Other sources
               windows.web-jsonarray-ivector.diff) continue ;;            # Checked below
             esac
             echo "$diff"
@@ -154,7 +158,9 @@ jobs:
               "https://raw.githubusercontent.com/wine-mirror/wine/$D2D1_REV/dlls/d2d1/$file"
           done < patches/d2d1-onenote.sha256
           (cd "$src" && sha256sum -c "$GITHUB_WORKSPACE/patches/d2d1-onenote.sha256")
-          patch --batch --fuzz=0 -d "$src" -p1 < patches/d2d1-onenote.diff
+          for file in onenote effects; do
+            patch --batch --fuzz=0 -d "$src" -p1 < "patches/d2d1-$file.diff"
+          done
 
       # The same steps as in build_wine_dll in setup.sh.
       - name: Test the patched OLE storage lookup

@@ -8,6 +8,10 @@ Windows Registry Editor Version 5.00
 [HKEY_CURRENT_USER\Software\Wine\DllOverrides]
 "windows.web"=-
 
+; ms365 sets this again if the runner has the patched library.
+[HKEY_CURRENT_USER\Software\Wine\AppDefaults\powerpnt.exe\DllOverrides]
+"d2d1"=-
+
 ; Office follows the Windows app theme. Set both values to 1 for light mode.
 [HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize]
 "AppsUseLightTheme"=dword:00000000
@@ -38,3 +42,104 @@ Windows Registry Editor Version 5.00
 [HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{799ED9EA-FB5E-11D1-B7D6-00C04FC2AAE2}\InprocServer32]
 @="C:\\Program Files\\Microsoft Office\\root\\Office16\\ADDINS\\OUTLVBA.DLL"
 "ThreadingModel"="Apartment"
+
+; Outlook hands its notifications to these classes, which pass them to the desktop.
+[HKEY_LOCAL_MACHINE\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Data.Xml.Dom.XmlDocument]
+"DllPath"="C:\\windows\\system32\\ms365toast.dll"
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.Notifications.ToastNotification]
+"DllPath"="C:\\windows\\system32\\ms365toast.dll"
+
+[HKEY_LOCAL_MACHINE\Software\Microsoft\WindowsRuntime\ActivatableClassId\Windows.UI.Notifications.ToastNotificationManager]
+"DllPath"="C:\\windows\\system32\\ms365toast.dll"
+
+; A click reaches Outlook's own class on another thread. This passes the call there.
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{53E31837-6600-4A81-9395-75CFFE746F94}\ProxyStubClsid32]
+@="{53E31837-6600-4A81-9395-75CFFE746F94}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{53E31837-6600-4A81-9395-75CFFE746F94}\InprocServer32]
+@="C:\\windows\\system32\\ms365toast.dll"
+"ThreadingModel"="Both"
+
+; Word and PowerPoint exchange the data of a chart with Excel through these interfaces. CHART.DLL
+; passes the calls on. It answers to the ids of its interfaces, so one of them names its class.
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}\InprocServer32]
+@="C:\\Program Files\\Microsoft Office\\root\\Office16\\CHART.DLL"
+"ThreadingModel"="Both"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{FCB5F60C-BC75-4965-AC99-8B70FD508936}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{0A754C1B-B81A-489C-BE49-88A1FB297BE8}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{2C99F81E-D1B8-434A-BC5F-C68703A80BB0}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{865BCA43-F253-468B-BCD7-3708DC10FEF7}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{687B3145-6096-4653-A0D2-D5182DF2673A}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{1587AE47-FB18-4CCC-A858-0B82D91E190D}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{1884A848-463A-425E-8AA0-75433DB0998F}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{CB588855-0D8A-4D03-86F4-B7DD2D0B391E}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{F92C2679-7D4E-4149-91DF-8730F0B6FCC7}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{8DB254A1-D6D6-4FD8-9604-2611BF803675}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{C63837FD-46FB-461B-BCD8-6730F0E5A137}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{69D4B83B-A495-4C10-9F59-AAA5EF964B48}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{22118F64-C6C9-4CF1-ACD5-9082B4725494}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{5288F386-C6B5-4E99-BB0F-E7854808C7D9}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{63FA9988-3004-4449-A54B-A6376492BF4A}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+[HKEY_LOCAL_MACHINE\Software\Classes\Interface\{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}\ProxyStubClsid32]
+@="{F07F61DB-0EE4-478D-8052-4C2E04BA33C5}"
+
+; Office stores embedded workbooks, documents and slides of these classes as normal .xlsx, .docx or
+; .pptx parts. Without this value they end up in an older container.
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{00020830-0000-0000-C000-000000000046}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{00020832-0000-0000-C000-000000000046}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{00020833-0000-0000-C000-000000000046}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{F4754C9B-64F5-4B40-8AF4-679732AC0607}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{18A06B6B-2F3F-4E2B-A611-52BE631B2D22}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{CF4F55F4-8F87-4D47-80BB-5808164BB3F8}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{DC020317-E6E2-4A62-B9FA-B3EFE16626F4}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{048EB43E-2059-422F-95E0-557DA96038AF}]
+"IPersistStorageType"=dword:00000002
+
+[HKEY_LOCAL_MACHINE\Software\Classes\CLSID\{3C18EAE4-BC25-4134-B7DF-1ECA1337DDDC}]
+"IPersistStorageType"=dword:00000002

@@ -1,0 +1,865 @@
+Direct2D for PowerPoint, on top of d2d1-onenote.diff. Wine, LGPL-2.1-or-later.
+
+Draw effects and command lists in DrawImage: ColorMatrix, Shadow, GaussianBlur,
+Composite and the 2D affine transform. Office uses them for theme backgrounds,
+recoloured pictures, shadows, soft edges and reflections. Draw layers with their
+opacity and masks. Premultiply gradient colours. Give custom effects their draw
+info as soon as a node joins the graph, as Office expects.
+
+--- a/d2d1_private.h
++++ b/d2d1_private.h
+@@ -170,6 +170,22 @@
+     size_t count;
+ };
+ 
++/* The target of a context while it draws into a layer of the same size. */
++struct d2d_layer_state
++{
++    struct d2d_bitmap *bitmap;
++    D2D1_PIXEL_FORMAT format;
++    struct d2d_clip_stack clip_stack;
++};
++
++struct d2d_pushed_layer
++{
++    struct d2d_layer_state state;
++    struct d2d_bitmap *bitmap;
++    D2D1_LAYER_PARAMETERS1 params;
++    D2D1_MATRIX_3X2_F transform;
++};
++
+ struct d2d_device_context
+ {
+     ID2D1DeviceContext6 ID2D1DeviceContext6_iface;
+@@ -219,6 +235,9 @@
+     D2D1_RENDER_TARGET_PROPERTIES desc;
+     D2D1_SIZE_U pixel_size;
+     struct d2d_clip_stack clip_stack;
++    struct d2d_pushed_layer *layers;
++    size_t layers_size;
++    size_t layer_count;
+ 
+     struct d2d_indexed_objects vertex_buffers;
+ };
+@@ -683,6 +702,7 @@
+ 
+     ID3D10Blob *precompiled_shape_vs[D2D_SHAPE_TYPE_COUNT];
+     ID3D10Blob *precompiled_shape_ps;
++    ID3D10Blob *precompiled_filter_ps;
+ 
+     struct d2d_indexed_objects shaders;
+ };
+--- a/device.c
++++ b/device.c
+@@ -271,6 +271,7 @@
+         unsigned int i, j, k;
+ 
+         d2d_clip_stack_cleanup(&context->clip_stack);
++        free(context->layers);
+         IDWriteRenderingParams_Release(context->default_text_rendering_params);
+         if (context->text_rendering_params)
+             IDWriteRenderingParams_Release(context->text_rendering_params);
+@@ -1850,31 +1851,157 @@
+     *tag2 = render_target->drawing_state.tag2;
+ }
+ 
+-static void STDMETHODCALLTYPE d2d_device_context_PushLayer(ID2D1DeviceContext6 *iface,
+-        const D2D1_LAYER_PARAMETERS *layer_parameters, ID2D1Layer *layer)
++static struct d2d_bitmap *d2d_device_context_begin_layer(struct d2d_device_context *context,
++        struct d2d_layer_state *state)
+ {
+-    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
++    D2D1_BITMAP_PROPERTIES1 desc =
++    {
++        .pixelFormat = {DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED},
++        .dpiX = context->desc.dpiX,
++        .dpiY = context->desc.dpiY,
++        .bitmapOptions = D2D1_BITMAP_OPTIONS_TARGET,
++    };
++    struct d2d_clip_stack clip_stack;
++    struct d2d_bitmap *layer;
+ 
+-    FIXME("iface %p, layer_parameters %p, layer %p stub!\n", iface, layer_parameters, layer);
++    if (!d2d_clip_stack_init(&clip_stack))
++        return NULL;
++    if (FAILED(d2d_bitmap_create(context, context->pixel_size, NULL, 0, &desc, &layer)))
++    {
++        d2d_clip_stack_cleanup(&clip_stack);
++        return NULL;
++    }
+ 
+-    if (context->target.type == D2D_TARGET_COMMAND_LIST)
++    state->bitmap = context->target.bitmap;
++    state->format = context->desc.pixelFormat;
++    state->clip_stack = context->clip_stack;
++    context->target.bitmap = layer;
++    context->desc.pixelFormat = desc.pixelFormat;
++    context->clip_stack = clip_stack;
++    ID2D1DeviceContext6_Clear(&context->ID2D1DeviceContext6_iface, NULL);
++    return layer;
++}
++
++static void d2d_device_context_end_layer(struct d2d_device_context *context, const struct d2d_layer_state *state)
++{
++    d2d_clip_stack_cleanup(&context->clip_stack);
++    context->target.bitmap = state->bitmap;
++    context->desc.pixelFormat = state->format;
++    context->clip_stack = state->clip_stack;
++}
++
++static void d2d_device_context_push_layer(struct d2d_device_context *context, const D2D1_LAYER_PARAMETERS1 *params)
++{
++    struct d2d_pushed_layer *layer;
++
++    if (!d2d_array_reserve((void **)&context->layers, &context->layers_size,
++            context->layer_count + 1, sizeof(*context->layers)))
++        return;
++
++    layer = &context->layers[context->layer_count++];
++    layer->params = *params;
++    layer->transform = context->drawing_state.transform;
++    if (params->geometricMask)
++        ID2D1Geometry_AddRef(params->geometricMask);
++    if (params->opacityBrush)
++        ID2D1Brush_AddRef(params->opacityBrush);
++    if (!(layer->bitmap = d2d_device_context_begin_layer(context, &layer->state)))
++        ERR("Failed to create a layer.\n");
++}
++
++static void d2d_device_context_pop_layer(struct d2d_device_context *context)
++{
++    static const D2D1_BITMAP_BRUSH_PROPERTIES1 bitmap_brush_desc = {.interpolationMode = D2D1_INTERPOLATION_MODE_LINEAR};
++    const D2D1_DRAWING_STATE_DESCRIPTION1 drawing_state = context->drawing_state;
++    ID2D1DeviceContext6 *iface = &context->ID2D1DeviceContext6_iface;
++    float width = context->pixel_size.width * 96.0f / context->desc.dpiX;
++    float height = context->pixel_size.height * 96.0f / context->desc.dpiY;
++    ID2D1Geometry *geometry = NULL;
++    struct d2d_pushed_layer layer;
++    D2D1_BRUSH_PROPERTIES desc;
++    struct d2d_brush *brush;
++    D2D1_POINT_2F point;
++    D2D1_RECT_F bounds;
++
++    if (!context->layer_count)
++        return;
++    layer = context->layers[--context->layer_count];
++
++    if (layer.bitmap)
+     {
+-        D2D1_LAYER_PARAMETERS1 parameters;
++        d2d_device_context_end_layer(context, &layer.state);
++        context->drawing_state.unitMode = D2D1_UNIT_MODE_DIPS;
++        context->drawing_state.transform = layer.transform;
+ 
+-        memcpy(&parameters, layer_parameters, sizeof(*layer_parameters));
+-        parameters.layerOptions = D2D1_LAYER_OPTIONS1_NONE;
+-        d2d_command_list_push_layer(context->target.command_list, context, &parameters);
++        /* The bounds can be infinite. Only the part on the target matters. */
++        if (d2d_matrix_invert(&desc.transform, &layer.transform))
++        {
++            d2d_point_transform(&point, &desc.transform, 0.0f, 0.0f);
++            d2d_rect_set(&bounds, point.x, point.y, point.x, point.y);
++            d2d_point_transform(&point, &desc.transform, width, 0.0f);
++            d2d_rect_expand(&bounds, &point);
++            d2d_point_transform(&point, &desc.transform, 0.0f, height);
++            d2d_rect_expand(&bounds, &point);
++            d2d_point_transform(&point, &desc.transform, width, height);
++            d2d_rect_expand(&bounds, &point);
++            d2d_rect_intersect(&bounds, &layer.params.contentBounds);
++
++            ID2D1DeviceContext6_PushAxisAlignedClip(iface, &bounds, D2D1_ANTIALIAS_MODE_ALIASED);
++            if ((geometry = layer.params.geometricMask))
++            {
++                ID2D1Geometry_AddRef(geometry);
++                context->drawing_state.transform = layer.params.maskTransform;
++                d2d_matrix_multiply(&context->drawing_state.transform, &layer.transform);
++            }
++            else
++            {
++                ID2D1Factory_CreateRectangleGeometry(context->factory, &bounds, (ID2D1RectangleGeometry **)&geometry);
++            }
++
++            desc.opacity = layer.params.opacity;
++            if (geometry && d2d_matrix_invert(&desc.transform, &context->drawing_state.transform)
++                    && SUCCEEDED(d2d_bitmap_brush_create(context->factory,
++                    (ID2D1Bitmap *)&layer.bitmap->ID2D1Bitmap1_iface, &bitmap_brush_desc, &desc, &brush)))
++            {
++                ID2D1DeviceContext6_FillGeometry(iface, geometry, &brush->ID2D1Brush_iface, layer.params.opacityBrush);
++                ID2D1Brush_Release(&brush->ID2D1Brush_iface);
++            }
++            if (geometry)
++                ID2D1Geometry_Release(geometry);
++            ID2D1DeviceContext6_PopAxisAlignedClip(iface);
++        }
++        context->drawing_state = drawing_state;
++        ID2D1Bitmap1_Release(&layer.bitmap->ID2D1Bitmap1_iface);
+     }
++
++    if (layer.params.geometricMask)
++        ID2D1Geometry_Release(layer.params.geometricMask);
++    if (layer.params.opacityBrush)
++        ID2D1Brush_Release(layer.params.opacityBrush);
++}
++
++static void STDMETHODCALLTYPE d2d_device_context_PushLayer(ID2D1DeviceContext6 *iface,
++        const D2D1_LAYER_PARAMETERS *layer_parameters, ID2D1Layer *layer)
++{
++    D2D1_LAYER_PARAMETERS1 parameters;
++
++    TRACE("iface %p, layer_parameters %p, layer %p.\n", iface, layer_parameters, layer);
++
++    memcpy(&parameters, layer_parameters, sizeof(*layer_parameters));
++    parameters.layerOptions = D2D1_LAYER_OPTIONS1_NONE;
++    ID2D1DeviceContext6_PushLayer(iface, &parameters, layer);
+ }
+ 
+ static void STDMETHODCALLTYPE d2d_device_context_PopLayer(ID2D1DeviceContext6 *iface)
+ {
+     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+ 
+-    FIXME("iface %p stub!\n", iface);
++    TRACE("iface %p.\n", iface);
+ 
+     if (context->target.type == D2D_TARGET_COMMAND_LIST)
+         d2d_command_list_pop_layer(context->target.command_list);
++    else
++        d2d_device_context_pop_layer(context);
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE d2d_device_context_Flush(ID2D1DeviceContext6 *iface, D2D1_TAG *tag1, D2D1_TAG *tag2)
+@@ -2090,11 +2217,9 @@
+ 
+     TRACE("iface %p, tag1 %p, tag2 %p.\n", iface, tag1, tag2);
+ 
+-    if (context->target.type == D2D_TARGET_COMMAND_LIST)
+-    {
+-        FIXME("Unimplemented for command list target.\n");
+-        return E_NOTIMPL;
+-    }
++    /* Draw layers that are still open, so that the target is the bitmap again. */
++    while (context->layer_count)
++        d2d_device_context_pop_layer(context);
+ 
+     if (tag1)
+         *tag1 = context->error.tag1;
+@@ -2733,11 +2858,497 @@
+     d2d_device_context_draw_glyph_run(context, baseline_origin, glyph_run, glyph_run_desc, brush, measuring_mode);
+ }
+ 
++/* Effects are drawn in the space of the target. Each step uses a layer of the same size,
++ * so there is no need to know the bounds of an image. */
++static const char filter_ps_code[] =
++    "float4 m[5];\n"
++    "float2 direction;\n"
++    "float sigma;\n"
++    "float clamp_output;\n"
++    "float premultiplied;\n"
++    "Texture2D t0;\n"
++    "\n"
++    "struct input\n"
++    "{\n"
++    "    float2 p : WORLD_POSITION;\n"
++    "    float4 b : BEZIER;\n"
++    "    nointerpolation float2x2 stroke_transform : STROKE_TRANSFORM;\n"
++    "    float4 position : SV_POSITION;\n"
++    "};\n"
++    "\n"
++    "float4 main(struct input input) : SV_TARGET\n"
++    "{\n"
++    "    int2 p = int2(input.position.xy);\n"
++    "    float4 c = t0.Load(int3(p, 0));\n"
++    "\n"
++    "    if (sigma > 0.0f)\n"
++    "    {\n"
++    "        int stride = max(1, int(sigma / 16.0f));\n"
++    "        int count = int(ceil(3.0f * sigma / stride));\n"
++    "        float total = 1.0f;\n"
++    "\n"
++    "        for (int i = 1; i <= count; ++i)\n"
++    "        {\n"
++    "            float x = i * stride / sigma;\n"
++    "            float weight = exp(-0.5f * x * x);\n"
++    "            int2 offset = int2(direction * (i * stride));\n"
++    "\n"
++    "            c += weight * (t0.Load(int3(p + offset, 0)) + t0.Load(int3(p - offset, 0)));\n"
++    "            total += 2.0f * weight;\n"
++    "        }\n"
++    "        c /= total;\n"
++    "    }\n"
++    "\n"
++    "    if (premultiplied > 0.0f && c.a > 0.0f)\n"
++    "        c.rgb /= c.a;\n"
++    "    c = c.r * m[0] + c.g * m[1] + c.b * m[2] + c.a * m[3] + m[4];\n"
++    "    if (clamp_output > 0.0f)\n"
++    "        c = saturate(c);\n"
++    "    if (premultiplied > 0.0f)\n"
++    "        c.rgb *= saturate(c.a);\n"
++    "    return c;\n"
++    "}\n";
++
++struct d2d_filter
++{
++    D2D1_MATRIX_5X4_F matrix;
++    float direction[2];
++    float sigma;
++    float clamp_output;
++    float premultiplied;
++    float pad[3];
++};
++C_ASSERT(sizeof(struct d2d_filter) <= sizeof(struct d2d_ps_cb));
++
++/* Draw a layer of the size of the target through the filter. */
++static void d2d_device_context_draw_filter(struct d2d_device_context *context, struct d2d_bitmap *layer,
++        const struct d2d_filter *filter)
++{
++    static const D2D1_BITMAP_BRUSH_PROPERTIES1 bitmap_brush_desc = {.interpolationMode = D2D1_INTERPOLATION_MODE_LINEAR};
++    static const D2D1_BRUSH_PROPERTIES brush_desc = {1.0f, {{{1.0f, 0.0f, 0.0f, 1.0f}}}};
++    ID3D11PixelShader *ps, *shape_ps = context->ps;
++    ID3D11DeviceContext *d3d_context;
++    D3D11_MAPPED_SUBRESOURCE map;
++    struct d2d_brush *brush;
++    struct d2d_vs_cb *vs_cb;
++    HRESULT hr;
++
++    if (!context->device->precompiled_filter_ps && FAILED(hr = D3DCompile(filter_ps_code, sizeof(filter_ps_code) - 1,
++            "filter", NULL, NULL, "main", "ps_4_0", 0, 0, &context->device->precompiled_filter_ps, NULL)))
++    {
++        ERR("Failed to compile the filter shader, hr %#lx.\n", hr);
++        return;
++    }
++    if (FAILED(hr = ID3D11Device1_CreatePixelShader(context->d3d_device,
++            ID3D10Blob_GetBufferPointer(context->device->precompiled_filter_ps),
++            ID3D10Blob_GetBufferSize(context->device->precompiled_filter_ps), NULL, &ps)))
++    {
++        ERR("Failed to create the filter shader, hr %#lx.\n", hr);
++        return;
++    }
++    if (FAILED(hr = d2d_bitmap_brush_create(context->factory, (ID2D1Bitmap *)&layer->ID2D1Bitmap1_iface,
++            &bitmap_brush_desc, &brush_desc, &brush)))
++    {
++        ERR("Failed to create the layer brush, hr %#lx.\n", hr);
++        ID3D11PixelShader_Release(ps);
++        return;
++    }
++
++    ID3D11Device1_GetImmediateContext(context->d3d_device, &d3d_context);
++    if (SUCCEEDED(ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->vs_cb,
++            0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
++    {
++        vs_cb = map.pData;
++        memset(vs_cb, 0, sizeof(*vs_cb));
++        vs_cb->transform_geometry._11 = 1.0f;
++        vs_cb->transform_geometry._22 = 1.0f;
++        vs_cb->transform_rtx.x = vs_cb->transform_rtx.z = vs_cb->transform_rtx.w = 1.0f;
++        vs_cb->transform_rty.y = vs_cb->transform_rty.z = 1.0f;
++        vs_cb->transform_rty.w = -1.0f;
++        ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->vs_cb, 0);
++    }
++    if (SUCCEEDED(ID3D11DeviceContext_Map(d3d_context, (ID3D11Resource *)context->ps_cb,
++            0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
++    {
++        memcpy(map.pData, filter, sizeof(*filter));
++        ID3D11DeviceContext_Unmap(d3d_context, (ID3D11Resource *)context->ps_cb, 0);
++    }
++    ID3D11DeviceContext_Release(d3d_context);
++
++    context->ps = ps;
++    d2d_device_context_draw(context, D2D_SHAPE_TYPE_TRIANGLE, context->ib, 6,
++            context->vb, context->vb_stride, brush, NULL);
++    context->ps = shape_ps;
++
++    ID2D1Brush_Release(&brush->ID2D1Brush_iface);
++    ID3D11PixelShader_Release(ps);
++}
++
++static BOOL d2d_effect_get_value(ID2D1Effect *effect, UINT32 index, void *value, UINT32 size)
++{
++    return SUCCEEDED(ID2D1Effect_GetValue(effect, index, D2D1_PROPERTY_TYPE_UNKNOWN, value, size));
++}
++
++/* The first input is the destination of the others. */
++static void d2d_device_context_draw_composite(struct d2d_device_context *context, ID2D1Effect *effect,
++        D2D1_COMPOSITE_MODE mode)
++{
++    static const D2D1_BITMAP_BRUSH_PROPERTIES1 bitmap_brush_desc = {.interpolationMode = D2D1_INTERPOLATION_MODE_LINEAR};
++    ID2D1DeviceContext6 *iface = &context->ID2D1DeviceContext6_iface;
++    unsigned int i, count = ID2D1Effect_GetInputCount(effect), masks = 0;
++    D2D1_LAYER_PARAMETERS1 params =
++    {
++        .contentBounds = {-INFINITY, -INFINITY, INFINITY, INFINITY},
++        .maskTransform = {._11 = 1.0f, ._22 = 1.0f},
++        .opacity = 1.0f,
++    };
++    D2D1_BRUSH_PROPERTIES brush_desc = {.opacity = 1.0f};
++    struct d2d_layer_state state;
++    struct d2d_bitmap *layer;
++    struct d2d_brush *brush;
++    ID2D1Image *input;
++
++    for (i = count; mode == D2D1_COMPOSITE_MODE_DESTINATION_IN && i-- > 1;)
++    {
++        ID2D1Effect_GetInput(effect, i, &input);
++        if (!input)
++            continue;
++        if ((layer = d2d_device_context_begin_layer(context, &state)))
++        {
++            ID2D1DeviceContext6_DrawImage(iface, input, NULL, NULL,
++                    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
++            d2d_device_context_end_layer(context, &state);
++            /* The layer covers the target, so its brush must undo the current transform. */
++            if (d2d_matrix_invert(&brush_desc.transform, &context->drawing_state.transform)
++                    && SUCCEEDED(d2d_bitmap_brush_create(context->factory,
++                    (ID2D1Bitmap *)&layer->ID2D1Bitmap1_iface, &bitmap_brush_desc, &brush_desc, &brush)))
++            {
++                params.opacityBrush = &brush->ID2D1Brush_iface;
++                d2d_device_context_push_layer(context, &params);
++                ID2D1Brush_Release(&brush->ID2D1Brush_iface);
++                ++masks;
++            }
++            ID2D1Bitmap1_Release(&layer->ID2D1Bitmap1_iface);
++        }
++        ID2D1Image_Release(input);
++    }
++
++    for (i = 0; i < (mode == D2D1_COMPOSITE_MODE_DESTINATION_IN ? 1 : count); ++i)
++    {
++        ID2D1Effect_GetInput(effect, i, &input);
++        if (!input)
++            continue;
++        ID2D1DeviceContext6_DrawImage(iface, input, NULL, NULL,
++                D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
++        ID2D1Image_Release(input);
++    }
++
++    while (masks--)
++        d2d_device_context_pop_layer(context);
++}
++
++static void d2d_device_context_draw_effect(struct d2d_device_context *context, ID2D1Effect *effect)
++{
++    static const D2D1_MATRIX_5X4_F identity = {._11 = 1.0f, ._22 = 1.0f, ._33 = 1.0f, ._44 = 1.0f};
++    ID2D1DeviceContext6 *iface = &context->ID2D1DeviceContext6_iface;
++    const D2D1_MATRIX_3X2_F transform = context->drawing_state.transform;
++    struct d2d_filter filter = {.matrix = identity, .premultiplied = 1.0f};
++    struct d2d_bitmap *layer, *blurred;
++    struct d2d_layer_state state;
++    D2D1_MATRIX_3X2_F matrix;
++    ID2D1Image *input;
++    D2D1_COLOR_F color;
++    BOOL clamp, shadow;
++    UINT32 mode = 0;
++    CLSID id;
++
++    if (!d2d_effect_get_value(effect, D2D1_PROPERTY_CLSID, &id, sizeof(id)))
++        return;
++    ID2D1Effect_GetInput(effect, 0, &input);
++    if (!input)
++        return;
++
++    if (IsEqualGUID(&id, &CLSID_D2D12DAffineTransform)
++            && d2d_effect_get_value(effect, D2D1_2DAFFINETRANSFORM_PROP_INTERPOLATION_MODE, &mode, sizeof(mode))
++            && d2d_effect_get_value(effect, D2D1_2DAFFINETRANSFORM_PROP_TRANSFORM_MATRIX, &matrix, sizeof(matrix)))
++    {
++        d2d_matrix_multiply(&matrix, &transform);
++        context->drawing_state.transform = matrix;
++        ID2D1DeviceContext6_DrawImage(iface, input, NULL, NULL, mode, D2D1_COMPOSITE_MODE_SOURCE_OVER);
++        context->drawing_state.transform = transform;
++    }
++    else if (IsEqualGUID(&id, &CLSID_D2D1ColorMatrix)
++            && d2d_effect_get_value(effect, D2D1_COLORMATRIX_PROP_COLOR_MATRIX, &filter.matrix, sizeof(filter.matrix))
++            && d2d_effect_get_value(effect, D2D1_COLORMATRIX_PROP_ALPHA_MODE, &mode, sizeof(mode))
++            && d2d_effect_get_value(effect, D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, &clamp, sizeof(clamp))
++            && (layer = d2d_device_context_begin_layer(context, &state)))
++    {
++        ID2D1DeviceContext6_DrawImage(iface, input, NULL, NULL,
++                D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
++        d2d_device_context_end_layer(context, &state);
++
++        filter.clamp_output = clamp;
++        filter.premultiplied = mode != D2D1_COLORMATRIX_ALPHA_MODE_STRAIGHT;
++        d2d_device_context_draw_filter(context, layer, &filter);
++        ID2D1Bitmap1_Release(&layer->ID2D1Bitmap1_iface);
++    }
++    else if (IsEqualGUID(&id, &CLSID_D2D1Composite)
++            && d2d_effect_get_value(effect, D2D1_COMPOSITE_PROP_MODE, &mode, sizeof(mode))
++            && (mode == D2D1_COMPOSITE_MODE_SOURCE_OVER || mode == D2D1_COMPOSITE_MODE_DESTINATION_IN))
++    {
++        d2d_device_context_draw_composite(context, effect, mode);
++    }
++    /* Both effects keep the standard deviation in their first property. */
++    else if (((shadow = IsEqualGUID(&id, &CLSID_D2D1Shadow)) || IsEqualGUID(&id, &CLSID_D2D1GaussianBlur))
++            && d2d_effect_get_value(effect, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION, &filter.sigma, sizeof(filter.sigma))
++            && (!shadow || d2d_effect_get_value(effect, D2D1_SHADOW_PROP_COLOR, &color, sizeof(color)))
++            && (layer = d2d_device_context_begin_layer(context, &state)))
++    {
++        /* ponytail: Parts of the input outside the target cast no shadow. Larger layers would fix that. */
++        ID2D1DeviceContext6_DrawImage(iface, input, NULL, NULL,
++                D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
++        d2d_device_context_end_layer(context, &state);
++
++        filter.sigma *= context->desc.dpiX / 96.0f
++                * sqrtf(fabsf(transform._11 * transform._22 - transform._12 * transform._21));
++        if ((blurred = d2d_device_context_begin_layer(context, &state)))
++        {
++            filter.direction[0] = 1.0f;
++            d2d_device_context_draw_filter(context, layer, &filter);
++            d2d_device_context_end_layer(context, &state);
++
++            filter.direction[0] = 0.0f;
++            filter.direction[1] = 1.0f;
++            if (shadow)
++            {
++                memset(&filter.matrix, 0, sizeof(filter.matrix));
++                filter.matrix._44 = color.a;
++                filter.matrix._51 = color.r;
++                filter.matrix._52 = color.g;
++                filter.matrix._53 = color.b;
++            }
++            d2d_device_context_draw_filter(context, blurred, &filter);
++            ID2D1Bitmap1_Release(&blurred->ID2D1Bitmap1_iface);
++        }
++        ID2D1Bitmap1_Release(&layer->ID2D1Bitmap1_iface);
++    }
++    else
++    {
++        FIXME("Unhandled effect %s, mode %u.\n", debugstr_guid(&id), mode);
++        /* ponytail: Shows the picture without the effect. Custom effects need their own shaders here.
++         * The input of these three can be a sheet of many pictures. OneNote uses them that way. */
++        if (!IsEqualGUID(&id, &CLSID_D2D1Atlas) && !IsEqualGUID(&id, &CLSID_D2D1Tile)
++                && !IsEqualGUID(&id, &CLSID_D2D13DTransform))
++            ID2D1DeviceContext6_DrawImage(iface, input, NULL, NULL,
++                D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
++    }
++
++    ID2D1Image_Release(input);
++}
++
++/* Replays a command list on a device context. */
++struct d2d_replay_sink
++{
++    ID2D1CommandSink3 ID2D1CommandSink3_iface;
++    ID2D1DeviceContext6 *context;
++    D2D1_MATRIX_3X2_F transform;
++};
++
++static struct d2d_replay_sink *impl_from_ID2D1CommandSink3(ID2D1CommandSink3 *iface)
++{
++    return CONTAINING_RECORD(iface, struct d2d_replay_sink, ID2D1CommandSink3_iface);
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_replay_sink_QueryInterface(ID2D1CommandSink3 *iface, REFIID iid, void **out)
++{
++    if (IsEqualGUID(iid, &IID_ID2D1CommandSink) || IsEqualGUID(iid, &IID_ID2D1CommandSink1)
++            || IsEqualGUID(iid, &IID_ID2D1CommandSink2) || IsEqualGUID(iid, &IID_ID2D1CommandSink3)
++            || IsEqualGUID(iid, &IID_IUnknown))
++    {
++        *out = iface;
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++/* The sink lives on the stack. */
++static ULONG STDMETHODCALLTYPE d2d_replay_sink_AddRef(ID2D1CommandSink3 *iface)
++{
++    return 2;
++}
++
++static ULONG STDMETHODCALLTYPE d2d_replay_sink_Release(ID2D1CommandSink3 *iface)
++{
++    return 1;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_replay_sink_BeginDraw(ID2D1CommandSink3 *iface)
++{
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_replay_sink_EndDraw(ID2D1CommandSink3 *iface)
++{
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE d2d_replay_sink_SetTransform(ID2D1CommandSink3 *iface,
++        const D2D1_MATRIX_3X2_F *transform)
++{
++    struct d2d_replay_sink *sink = impl_from_ID2D1CommandSink3(iface);
++    D2D1_MATRIX_3X2_F matrix = *transform;
++
++    d2d_matrix_multiply(&matrix, &sink->transform);
++    ID2D1DeviceContext6_SetTransform(sink->context, &matrix);
++    return S_OK;
++}
++
++#define REPLAY(name, params, ...) \
++static HRESULT STDMETHODCALLTYPE d2d_replay_sink_##name params \
++{ \
++    ID2D1DeviceContext6 *context = impl_from_ID2D1CommandSink3(iface)->context; \
++    __VA_ARGS__; \
++    return S_OK; \
++}
++
++REPLAY(SetAntialiasMode, (ID2D1CommandSink3 *iface, D2D1_ANTIALIAS_MODE mode),
++        ID2D1DeviceContext6_SetAntialiasMode(context, mode))
++REPLAY(SetTags, (ID2D1CommandSink3 *iface, D2D1_TAG tag1, D2D1_TAG tag2),
++        ID2D1DeviceContext6_SetTags(context, tag1, tag2))
++REPLAY(SetTextAntialiasMode, (ID2D1CommandSink3 *iface, D2D1_TEXT_ANTIALIAS_MODE mode),
++        ID2D1DeviceContext6_SetTextAntialiasMode(context, mode))
++REPLAY(SetTextRenderingParams, (ID2D1CommandSink3 *iface, IDWriteRenderingParams *params),
++        ID2D1DeviceContext6_SetTextRenderingParams(context, params))
++REPLAY(SetPrimitiveBlend, (ID2D1CommandSink3 *iface, D2D1_PRIMITIVE_BLEND blend),
++        ID2D1DeviceContext6_SetPrimitiveBlend(context, blend))
++REPLAY(SetUnitMode, (ID2D1CommandSink3 *iface, D2D1_UNIT_MODE mode),
++        ID2D1DeviceContext6_SetUnitMode(context, mode))
++REPLAY(Clear, (ID2D1CommandSink3 *iface, const D2D1_COLOR_F *color),
++        /* A list usually starts with a transparent Clear, which must not erase what is below the list.
++         * FIXME: This Clear should also erase what the list itself has drawn before. */
++        if (color && color->a > 0.0f) ID2D1DeviceContext6_Clear(context, color))
++REPLAY(DrawGlyphRun, (ID2D1CommandSink3 *iface, D2D1_POINT_2F origin, const DWRITE_GLYPH_RUN *run,
++        const DWRITE_GLYPH_RUN_DESCRIPTION *desc, ID2D1Brush *brush, DWRITE_MEASURING_MODE mode),
++        ID2D1DeviceContext6_DrawGlyphRun(context, origin, run, desc, brush, mode))
++REPLAY(DrawLine, (ID2D1CommandSink3 *iface, D2D1_POINT_2F p0, D2D1_POINT_2F p1, ID2D1Brush *brush,
++        float width, ID2D1StrokeStyle *style),
++        ID2D1DeviceContext6_DrawLine(context, p0, p1, brush, width, style))
++REPLAY(DrawGeometry, (ID2D1CommandSink3 *iface, ID2D1Geometry *geometry, ID2D1Brush *brush,
++        float width, ID2D1StrokeStyle *style),
++        ID2D1DeviceContext6_DrawGeometry(context, geometry, brush, width, style))
++REPLAY(DrawRectangle, (ID2D1CommandSink3 *iface, const D2D1_RECT_F *rect, ID2D1Brush *brush,
++        float width, ID2D1StrokeStyle *style),
++        ID2D1DeviceContext6_DrawRectangle(context, rect, brush, width, style))
++REPLAY(DrawBitmap, (ID2D1CommandSink3 *iface, ID2D1Bitmap *bitmap, const D2D1_RECT_F *dst, float opacity,
++        D2D1_INTERPOLATION_MODE mode, const D2D1_RECT_F *src, const D2D1_MATRIX_4X4_F *perspective),
++        ID2D1DeviceContext6_DrawBitmap(context, bitmap, dst, opacity, mode, src, perspective))
++REPLAY(DrawImage, (ID2D1CommandSink3 *iface, ID2D1Image *image, const D2D1_POINT_2F *offset,
++        const D2D1_RECT_F *rect, D2D1_INTERPOLATION_MODE mode, D2D1_COMPOSITE_MODE composite),
++        ID2D1DeviceContext6_DrawImage(context, image, offset, rect, mode, composite))
++REPLAY(DrawGdiMetafile, (ID2D1CommandSink3 *iface, ID2D1GdiMetafile *metafile, const D2D1_POINT_2F *offset),
++        FIXME("Unhandled metafile %p on %p.\n", metafile, context))
++REPLAY(FillMesh, (ID2D1CommandSink3 *iface, ID2D1Mesh *mesh, ID2D1Brush *brush),
++        ID2D1DeviceContext6_FillMesh(context, mesh, brush))
++REPLAY(FillOpacityMask, (ID2D1CommandSink3 *iface, ID2D1Bitmap *bitmap, ID2D1Brush *brush,
++        const D2D1_RECT_F *dst, const D2D1_RECT_F *src),
++        ID2D1DeviceContext6_FillOpacityMask(context, bitmap, brush, dst, src))
++REPLAY(FillGeometry, (ID2D1CommandSink3 *iface, ID2D1Geometry *geometry, ID2D1Brush *brush, ID2D1Brush *opacity_brush),
++        ID2D1DeviceContext6_FillGeometry(context, geometry, brush, opacity_brush))
++REPLAY(FillRectangle, (ID2D1CommandSink3 *iface, const D2D1_RECT_F *rect, ID2D1Brush *brush),
++        ID2D1DeviceContext6_FillRectangle(context, rect, brush))
++REPLAY(PushAxisAlignedClip, (ID2D1CommandSink3 *iface, const D2D1_RECT_F *rect, D2D1_ANTIALIAS_MODE mode),
++        ID2D1DeviceContext6_PushAxisAlignedClip(context, rect, mode))
++REPLAY(PushLayer, (ID2D1CommandSink3 *iface, const D2D1_LAYER_PARAMETERS1 *params, ID2D1Layer *layer),
++        ID2D1DeviceContext6_PushLayer(context, params, layer))
++REPLAY(PopAxisAlignedClip, (ID2D1CommandSink3 *iface), ID2D1DeviceContext6_PopAxisAlignedClip(context))
++REPLAY(PopLayer, (ID2D1CommandSink3 *iface), ID2D1DeviceContext6_PopLayer(context))
++REPLAY(SetPrimitiveBlend1, (ID2D1CommandSink3 *iface, D2D1_PRIMITIVE_BLEND blend),
++        ID2D1DeviceContext6_SetPrimitiveBlend(context, blend))
++REPLAY(DrawInk, (ID2D1CommandSink3 *iface, ID2D1Ink *ink, ID2D1Brush *brush, ID2D1InkStyle *style),
++        ID2D1DeviceContext6_DrawInk(context, ink, brush, style))
++REPLAY(DrawGradientMesh, (ID2D1CommandSink3 *iface, ID2D1GradientMesh *mesh),
++        ID2D1DeviceContext6_DrawGradientMesh(context, mesh))
++REPLAY(DrawGdiMetafile2, (ID2D1CommandSink3 *iface, ID2D1GdiMetafile *metafile, const D2D1_RECT_F *dst,
++        const D2D1_RECT_F *src), FIXME("Unhandled metafile %p on %p.\n", metafile, context))
++REPLAY(DrawSpriteBatch, (ID2D1CommandSink3 *iface, ID2D1SpriteBatch *batch, UINT32 start, UINT32 count,
++        ID2D1Bitmap *bitmap, D2D1_BITMAP_INTERPOLATION_MODE mode, D2D1_SPRITE_OPTIONS options),
++        ID2D1DeviceContext6_DrawSpriteBatch(context, batch, start, count, bitmap, mode, options))
++#undef REPLAY
++
++static const ID2D1CommandSink3Vtbl d2d_replay_sink_vtbl =
++{
++    d2d_replay_sink_QueryInterface,
++    d2d_replay_sink_AddRef,
++    d2d_replay_sink_Release,
++    d2d_replay_sink_BeginDraw,
++    d2d_replay_sink_EndDraw,
++    d2d_replay_sink_SetAntialiasMode,
++    d2d_replay_sink_SetTags,
++    d2d_replay_sink_SetTextAntialiasMode,
++    d2d_replay_sink_SetTextRenderingParams,
++    d2d_replay_sink_SetTransform,
++    d2d_replay_sink_SetPrimitiveBlend,
++    d2d_replay_sink_SetUnitMode,
++    d2d_replay_sink_Clear,
++    d2d_replay_sink_DrawGlyphRun,
++    d2d_replay_sink_DrawLine,
++    d2d_replay_sink_DrawGeometry,
++    d2d_replay_sink_DrawRectangle,
++    d2d_replay_sink_DrawBitmap,
++    d2d_replay_sink_DrawImage,
++    d2d_replay_sink_DrawGdiMetafile,
++    d2d_replay_sink_FillMesh,
++    d2d_replay_sink_FillOpacityMask,
++    d2d_replay_sink_FillGeometry,
++    d2d_replay_sink_FillRectangle,
++    d2d_replay_sink_PushAxisAlignedClip,
++    d2d_replay_sink_PushLayer,
++    d2d_replay_sink_PopAxisAlignedClip,
++    d2d_replay_sink_PopLayer,
++    d2d_replay_sink_SetPrimitiveBlend1,
++    d2d_replay_sink_DrawInk,
++    d2d_replay_sink_DrawGradientMesh,
++    d2d_replay_sink_DrawGdiMetafile2,
++    d2d_replay_sink_DrawSpriteBatch,
++};
++
++static void d2d_device_context_draw_command_list(struct d2d_device_context *context, ID2D1CommandList *list)
++{
++    struct d2d_replay_sink sink =
++    {
++        .ID2D1CommandSink3_iface.lpVtbl = &d2d_replay_sink_vtbl,
++        .context = &context->ID2D1DeviceContext6_iface,
++        .transform = context->drawing_state.transform,
++    };
++    const D2D1_DRAWING_STATE_DESCRIPTION1 drawing_state = context->drawing_state;
++    IDWriteRenderingParams *text_rendering_params = context->text_rendering_params;
++    const size_t clip_count = context->clip_stack.count, layer_count = context->layer_count;
++    HRESULT hr;
++
++    if (text_rendering_params)
++        IDWriteRenderingParams_AddRef(text_rendering_params);
++    if (FAILED(hr = ID2D1CommandList_Stream(list, (ID2D1CommandSink *)&sink.ID2D1CommandSink3_iface)))
++        WARN("Failed to replay command list %p, hr %#lx.\n", list, hr);
++    /* Close what an incomplete list has left open. A layer brings back the clips from before it. */
++    while (context->layer_count > layer_count)
++        d2d_device_context_pop_layer(context);
++    if (context->clip_stack.count > clip_count)
++        context->clip_stack.count = clip_count;
++    ID2D1DeviceContext6_SetTextRenderingParams(sink.context, text_rendering_params);
++    if (text_rendering_params)
++        IDWriteRenderingParams_Release(text_rendering_params);
++    context->drawing_state = drawing_state;
++}
++
+ static void STDMETHODCALLTYPE d2d_device_context_DrawImage(ID2D1DeviceContext6 *iface, ID2D1Image *image,
+         const D2D1_POINT_2F *target_offset, const D2D1_RECT_F *image_rect, D2D1_INTERPOLATION_MODE interpolation_mode,
+         D2D1_COMPOSITE_MODE composite_mode)
+ {
+     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
++    D2D1_MATRIX_3X2_F transform, matrix = {{{1.0f, 0.0f, 0.0f, 1.0f}}};
++    ID2D1CommandList *list;
++    ID2D1Effect *effect;
+     ID2D1Bitmap *bitmap;
+ 
+     TRACE("iface %p, image %p, target_offset %s, image_rect %s, interpolation_mode %#x, composite_mode %#x.\n",
+@@ -2771,7 +3382,32 @@
+         return;
+     }
+ 
+-    FIXME("Unhandled image %p.\n", image);
++    transform = context->drawing_state.transform;
++    matrix._31 = (target_offset ? target_offset->x : 0.0f) - (image_rect ? image_rect->left : 0.0f);
++    matrix._32 = (target_offset ? target_offset->y : 0.0f) - (image_rect ? image_rect->top : 0.0f);
++    d2d_matrix_multiply(&matrix, &transform);
++    context->drawing_state.transform = matrix;
++    if (image_rect)
++        ID2D1DeviceContext6_PushAxisAlignedClip(iface, image_rect, D2D1_ANTIALIAS_MODE_ALIASED);
++
++    if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1CommandList, (void **)&list)))
++    {
++        d2d_device_context_draw_command_list(context, list);
++        ID2D1CommandList_Release(list);
++    }
++    else if (SUCCEEDED(ID2D1Image_QueryInterface(image, &IID_ID2D1Effect, (void **)&effect)))
++    {
++        d2d_device_context_draw_effect(context, effect);
++        ID2D1Effect_Release(effect);
++    }
++    else
++    {
++        FIXME("Unhandled image %p.\n", image);
++    }
++
++    if (image_rect)
++        ID2D1DeviceContext6_PopAxisAlignedClip(iface);
++    context->drawing_state.transform = transform;
+ }
+ 
+ static void STDMETHODCALLTYPE d2d_device_context_DrawGdiMetafile(ID2D1DeviceContext6 *iface,
+@@ -2818,10 +3454,12 @@
+ {
+     struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
+ 
+-    FIXME("iface %p, layer_parameters %p, layer %p stub!\n", iface, layer_parameters, layer);
++    TRACE("iface %p, layer_parameters %p, layer %p.\n", iface, layer_parameters, layer);
+ 
+     if (context->target.type == D2D_TARGET_COMMAND_LIST)
+         d2d_command_list_push_layer(context->target.command_list, context, layer_parameters);
++    else if (context->target.type == D2D_TARGET_BITMAP)
++        d2d_device_context_push_layer(context, layer_parameters);
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE d2d_device_context_InvalidateEffectInputRectangle(ID2D1DeviceContext6 *iface,
+@@ -4087,6 +4725,11 @@
+     "    return c_high;\n"
+     "}\n"
+     "\n"
++    "float4 premultiply(float4 c)\n"
++    "{\n"
++    "    return float4(c.rgb * c.a, c.a);\n"
++    "}\n"
++    "\n"
+     "float4 brush_linear(struct brush brush, Buffer<float4> gradient, float2 position)\n"
+     "{\n"
+     "    float2 start, end, v_p, v_q;\n"
+@@ -4161,9 +4804,9 @@
+     "    if (brush.type == BRUSH_TYPE_SOLID)\n"
+     "        return brush.data[0] * brush.opacity;\n"
+     "    if (brush.type == BRUSH_TYPE_LINEAR)\n"
+-    "        return brush_linear(brush, b, position) * brush.opacity;\n"
++    "        return premultiply(brush_linear(brush, b, position)) * brush.opacity;\n"
+     "    if (brush.type == BRUSH_TYPE_RADIAL)\n"
+-    "        return brush_radial(brush, b, position) * brush.opacity;\n"
++    "        return premultiply(brush_radial(brush, b, position)) * brush.opacity;\n"
+     "    if (brush.type == BRUSH_TYPE_BITMAP)\n"
+     "        return brush_bitmap(brush, t, s, position) * brush.opacity;\n"
+     "    return float4(0.0, 0.0, 0.0, brush.opacity);\n"
+@@ -4608,6 +5251,8 @@
+         }
+         if (device->precompiled_shape_ps)
+             ID3D10Blob_Release(device->precompiled_shape_ps);
++        if (device->precompiled_filter_ps)
++            ID3D10Blob_Release(device->precompiled_filter_ps);
+         free(device);
+     }
+ 
+--- a/effect.c
++++ b/effect.c
+@@ -613,6 +613,8 @@
+     return NULL;
+ }
+ 
++static HRESULT d2d_effect_transform_graph_initialize_nodes(struct d2d_transform_graph *graph);
++
+ static HRESULT d2d_transform_graph_add_node(struct d2d_transform_graph *graph,
+         ID2D1TransformNode *object)
+ {
+@@ -631,7 +633,8 @@
+     ID2D1TransformNode_AddRef(node->object);
+     list_add_tail(&graph->nodes, &node->entry);
+ 
+-    return S_OK;
++    /* Office sets its pixel shader right after this call and needs the draw info for that. */
++    return d2d_effect_transform_graph_initialize_nodes(graph);
+ }
+ 
+ static void d2d_transform_node_disconnect(struct d2d_transform_node *node)
+@@ -3377,9 +3380,10 @@
+ static HRESULT STDMETHODCALLTYPE d2d_draw_info_SetInputDescription(ID2D1DrawInfo *iface,
+         UINT32 index, D2D1_INPUT_DESCRIPTION description)
+ {
++    /* The description only tunes how the input is sampled. Office gives up when this call fails. */
+     FIXME("iface %p, index %u stub.\n", iface, index);
+ 
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE d2d_draw_info_SetOutputBuffer(ID2D1DrawInfo *iface,
+@@ -3511,7 +3515,7 @@
+     LIST_FOR_EACH_ENTRY(node, &graph->nodes, struct d2d_transform_node, entry)
+     {
+         /* Blend nodes need no draw info. Do not reject them as unsupported draw transforms. */
+-        if (!d2d_transform_node_needs_render_info(node))
++        if (node->render_info || !d2d_transform_node_needs_render_info(node))
+             continue;
+         if (FAILED(hr = d2d_effect_render_info_create(&node->render_info)))
+             return hr;

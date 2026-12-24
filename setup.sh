@@ -9,6 +9,8 @@
 #   ./setup.sh office-api  Rebuild oleacc, shell32, winspool and wldap32: contacts, no repair at every start, printers, no abort
 #   ./setup.sh onenote  Rebuild only the OneNote Direct2D library
 #   ./setup.sh text      Build the OneNote word segmenter and its integration test
+#   ./setup.sh toast     Build the bridge from Outlook's notifications to the desktop and its test
+#   ./setup.sh drag        Build the ole32.dll that lets files be dragged to Linux programs
 #   ./setup.sh powerpoint  Build the Presenter View compatibility DLL
 #   ./setup.sh powerpoint-video  Rebuild the Wine libraries for embedded video
 #   ./setup.sh display   Rebuild win32u and the X11 driver for Outlook's window drawing
@@ -333,6 +335,21 @@ build_text() (
   mv -f "$R/shims/ms365text.new.dll" "$R/shims/ms365text.dll"
 )
 
+build_toast() (
+  export ZIG_GLOBAL_CACHE_DIR="$R/shims/build/zig-cache" ZIG_LOCAL_CACHE_DIR="$R/shims/build/zig-local"
+  local flags=(-target x86_64-windows-gnu -O2 -Wall -s) cpp=(-std=c++17 -fno-exceptions -fno-rtti -nostdlib++)
+  local libs=(-lole32 -loleaut32 -luuid -ladvapi32 -lrpcrt4 -lapi-ms-win-core-winrt-string-l1-1-0) d
+  mkdir -p "$R/shims/build"
+  d=$(mktemp -d "$R/shims/build/toast.XXXXXX")
+  trap 'rm -rf -- "$d"' EXIT
+  "$R/runner/zig/zig" cc "${flags[@]}" -c -o "$d/proxy.o" "$R/tools/toast-proxy.c"
+  "$R/runner/zig/zig" cc "${flags[@]}" "${cpp[@]}" -shared -o "$d/ms365toast.dll" \
+    "$R/tools/outlook-toast.cpp" "$d/proxy.o" "${libs[@]}"
+  "$R/runner/zig/zig" cc "${flags[@]}" "${cpp[@]}" -municode -o "$R/tools/outlook-toast-test.exe" \
+    "$R/tests/outlook-toast.cpp" "$d/proxy.o" "${libs[@]}" -lapi-ms-win-core-winrt-l1-1-0
+  mv -f "$d/ms365toast.dll" "$R/shims/ms365toast.dll"
+)
+
 # Office loads this in place of ole32.dll. The launcher copies it into the prefix.
 ole32_shim() (
   upstream
@@ -342,11 +359,13 @@ ole32_shim() (
   # An interrupted setup can leave a venv without pefile. Rebuild it then.
   "$b/venv/bin/python" -Ic 'import pefile' 2>/dev/null || { python3 -m venv --clear "$b/venv"; "$b/venv/bin/pip" -q install pefile==2024.8.26; }
   "$b/venv/bin/python" -I "$U/ole32-shim/gen-def.py" "$R/runner/$GE/files/lib/wine/x86_64-windows/ole32.dll" "$b/ole32.def"
+  sed -i 's/^  DoDragDrop = .*/  DoDragDrop/' "$b/ole32.def"   # In tools/office-drag.c
   # Fix the passive second instance, then support Microsoft's Teams add-in.
   cp -f "$U/ole32-shim/shim.c" "$b/shim.c"
   patch -s "$b/shim.c" < "$R/patches/shim-passive-instance.diff"
   patch -s "$b/shim.c" < "$R/patches/shim-teams-addin.diff"
-  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ole32.dll" "$b/shim.c" "$b/ole32.def" "${extra_sources[@]}"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -shared -O2 -Wall -o "$R/shims/ole32.dll" "$b/shim.c" "$R/tools/office-drag.c" "$b/ole32.def" "${extra_sources[@]}"
+  "$R/runner/zig/zig" cc -target x86_64-windows-gnu -O2 -Wall -s -o "$R/tools/office-drag-test.exe" "$R/tests/office-drag.c" -lole32 -luuid
 )
 
 shims() {
@@ -367,6 +386,7 @@ shims() {
   redraw
   powerpoint
   build_text
+  build_toast
   rm -f "$R"/tools/*.pdb "$R"/shims/*.pdb "$R"/shims/*.lib; ls -la "$R"/shims/*.dll
 }
 
@@ -412,7 +432,7 @@ winefix() {  # Reuse the build tree and SDK from the wayland step.
 
 automation() {
   build_wine_dll vbscript global.c vbscript-active-object
-  build_wine_dll ole32 storage32.c ole32-directory-read
+  build_wine_dll ole32 storage32.c ole32-storage
 }
 
 # Calls that Wine left out or answers only once: Outlook closes a contact window without the
@@ -514,10 +534,11 @@ build_wine_dll() (
   sha256sum "$dll" "$dll.orig"
 )
 
-# The other Office apps continue to use the native override from shims/.
+# Direct2D for OneNote and PowerPoint. The other Office apps use the native override from shims/.
 onenote() (
   set -e
-  local B=$R/shims/build/wayland/work D dll tmp src img file hash
+  local B D dll tmp src img file hash
+  B=$(wine_build_dir)
   D=$B/proton-ge-custom/wine/dlls/d2d1
   dll=$R/runner/$GE/files/lib/wine/x86_64-windows/d2d1.dll
   [[ -f $D/effect.c && -f $B/obj-wine64/Makefile && -f $dll ]] || {
@@ -536,7 +557,9 @@ onenote() (
     cp "$DL/d2d1-$D2D1_REV/$file" "$src/$file"
   done < "$R/patches/d2d1-onenote.sha256"
   (cd "$src" && sha256sum -c "$R/patches/d2d1-onenote.sha256")
-  patch --batch --fuzz=0 -s -d "$src" -p1 < "$R/patches/d2d1-onenote.diff"
+  for file in onenote effects; do
+    patch --batch --fuzz=0 -s -d "$src" -p1 < "$R/patches/d2d1-$file.diff"
+  done
   img=$(sed -n 's/^IMG=\([^ ]*\).*/\1/p' "$R/upstream/wayland-fix/build.sh")
   # Compile against the existing SDK without altering the GE source or object files.
   mkdir "$tmp/obj"
@@ -550,6 +573,7 @@ onenote() (
   [[ -f "$dll.orig" ]] || cp -p "$dll" "$dll.orig"
   install -m755 "$tmp/onenote.dll" "$tmp/d2d1.dll"
   mv -f "$tmp/d2d1.dll" "$dll"
+  touch "$R/runner/$GE/.ms365-d2d1-effects"   # ms365 then selects it for PowerPoint.
   sha256sum "$dll" "$dll.orig"
 )
 
@@ -602,4 +626,4 @@ APPS
   rm -rf "${t:?}"; ln -sf "$R/ms365" ~/.local/bin/ms365; kbuildsycoca6 >/dev/null 2>&1 || true; ls "$a"/ms365-*.desktop
 }
 
-case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; test-video) test_video;; chat) chat;; teams|undo-teams) teams "$@";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,27p "$0";; esac
+case "${1:-}" in outlook-home) outlook_home;; pdf|undo-pdf) pdf "$1";; test-shaders) test_shaders;; test-http) test_http;; test-video) test_video;; chat) chat;; teams|undo-teams) teams "$@";; automation) automation;; office-api) office_api;; onenote) onenote;; text) build_text;; toast) build_toast;; drag) ole32_shim;; powerpoint-video) powerpoint_video;; display) build_display;; powerpoint) powerpoint;; redraw) redraw;; test-redraw) redraw test;; upstream) upstream;; fetch) fetch;; shims) shims;; wayland) wayland;; winefix) winefix;; desktop|associations) desktop "$1";; all) fetch; shims;; *) sed -n 2,29p "$0";; esac
